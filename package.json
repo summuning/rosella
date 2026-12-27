@@ -1,0 +1,30 @@
+{
+  "name": "rosella",
+  "version": "0.1.0",
+  "description": "A tiny neural syntax highlighter that runs locally in WebAssembly.",
+  "license": "MIT",
+  "repository": "github:summuning/rosella",
+  "keywords": ["syntax-highlighting", "webassembly", "neural-network"],
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./style.css": "./dist/style.css"
+  },
+  "sideEffects": ["**/*.css"],
+  "files": ["dist", "benchmarks.md"],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:wasm": "node scripts/wasm.mjs",
+    "test": "npm run build && node --test",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "binaryen": "134.0.0",
+    "esbuild": "0.28.2"
+  }
+}

@@ -1,0 +1,34 @@
+/* Follow the code block's color-scheme, defaulting to the light palette. */
+.rosella-comment {
+  font-style: italic;
+  color: #616c79;
+  color: light-dark(#616c79, #a2adbb);
+}
+.rosella-string {
+  color: #087349;
+  color: light-dark(#087349, #86dbad);
+}
+.rosella-number {
+  color: #995000;
+  color: light-dark(#995000, #ffcb70);
+}
+.rosella-keyword {
+  color: #bc2443;
+  color: light-dark(#bc2443, #ff8296);
+}
+.rosella-type {
+  color: #006d77;
+  color: light-dark(#006d77, #65d7df);
+}
+.rosella-function {
+  color: #254dc1;
+  color: light-dark(#254dc1, #8bb6ff);
+}
+.rosella-constant {
+  color: #793ca8;
+  color: light-dark(#793ca8, #d9acff);
+}
+.rosella-operator {
+  color: #954125;
+  color: light-dark(#954125, #ffab85);
+}

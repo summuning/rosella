@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { highlight, highlightSync, init, parse, parseSync, TYPES } from "rosella";
+
+const code = 'const bird = "Rosella";';
+const cases = [
+  code, "n=>n?n*f(n-1):1", "def f(n):return n*f(n-1)if n else 1",
+  'fn main(){println!("🦜");}', "const id=<T,>(x:T)=>x", "x=1\n# こんにちは",
+];
+
+test("async calls share initialization and enable the sync API", async () => {
+  assert.throws(() => parseSync(code), /init/);
+  assert.throws(() => highlightSync(code), /init/);
+  const [html, spans] = await Promise.all([highlight(code), parse(code)]);
+  assert.equal(init(), init());
+  assert.deepEqual(spans, parseSync(code));
+  assert.equal(html, highlightSync(code));
+  assert.deepEqual(spans.map(s => s.type), ["keyword", "plain", "operator", "string", "operator"]);
+  assert.match(html, /<span class="rosella-string">"Rosella"<\/span>/);
+});
+
+test("empty and blank input", async () => {
+  assert.deepEqual(await parse(""), []);
+  assert.equal(await highlight(""), "");
+  assert.deepEqual(await parse(" \t\n"), [{ type: "plain", start: 0, end: 3 }]);
+});
+
+test("spans cover the original UTF-16 text across block and memory boundaries", async () => {
+  await init();
+  for (const input of [...cases, "x".repeat(63) + "🦜", "ñ𝑥\u0301 + 中\0\r\n", "a\ud800\n",
+    " ".repeat(65) + "🦜", code.repeat(16000), "name".repeat(80000)]) {
+    let end = 0;
+    let previous;
+    for (const span of parseSync(input)) {
+      assert.equal(span.start, end);
+      assert.ok(span.end > end && span.end <= input.length);
+      assert.ok(TYPES.includes(span.type));
+      assert.notEqual(previous, span.type);
+      assert.doesNotMatch(input.slice(end, span.end), /^[\udc00-\udfff]|[\ud800-\udbff]$/);
+      end = span.end;
+      previous = span.type;
+    }
+    assert.equal(end, input.length);
+  }
+});
+
+test("highlight escapes markup and preserves literal entities", async () => {
+  const input = '</code><script>alert("🦜")</script>\r\nif (a < b && c > d) &lt;';
+  const html = await highlight(input);
+  const text = html.replace(/<span class="rosella-\w+">|<\/span>/g, "");
+  assert.ok(!/[<>]/.test(text));
+  assert.equal(text.replaceAll("&#13;", "\r").replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">").replaceAll("&amp;", "&"), input);
+});
+
+test("non-string input fails before inference", async () => {
+  await assert.rejects(parse(null), TypeError);
+  await assert.rejects(highlight(42), TypeError);
+});
+
+test("the SIMD fallback produces the same spans", async t => {
+  const normal = await Promise.all(cases.map(parse));
+  const compile = WebAssembly.compile;
+  const mock = t.mock.method(WebAssembly, "compile", compile);
+  mock.mock.mockImplementationOnce(async () => {
+    throw new WebAssembly.CompileError("Relaxed SIMD unavailable");
+  });
+  const fallback = await import("../dist/index.js?fallback");
+  assert.deepEqual(await Promise.all(cases.map(fallback.parse)), normal);
+  assert.equal(mock.mock.callCount(), 2);
+});
+
+test("every styled token has a rule in the optional theme", () => {
+  const css = readFileSync(new URL(import.meta.resolve("rosella/style.css")), "utf8");
+  for (const type of TYPES.slice(1)) assert.ok(css.includes(".rosella-" + type));
+});

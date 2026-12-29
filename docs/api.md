@@ -22,7 +22,7 @@ Empty input returns `""` for HTML and `[]` for spans. Each parse returns a new a
 
 ## Initialization
 
-By default, Rosella saves a snapshot to speed up edits. If you highlight each file once, call `await init({ incremental: false })` before parsing or highlighting. This saves 7 MiB at startup. Each call scans the entire input and returns the same spans or HTML.
+By default, Rosella saves a snapshot to speed up edits. If you highlight each file once, call `await init({ incremental: false })` before parsing or highlighting. This saves 7 MiB at startup. Each call scans the entire input and returns the same spans or HTML. [Compare timing and memory for both modes](../benchmarks.md#when-to-turn-off-incremental-highlighting).
 
 The first call sets the mode for the lifetime of the module. Later calls to `init` return the same promise and ignore new options, even while initialization is in progress. Calling `parse` or `highlight` first selects the default, `incremental: true`.
 

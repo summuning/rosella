@@ -22,6 +22,19 @@ block.innerHTML = await highlight(block.textContent);
 
 `highlight` escapes the source and adds colored spans. Keep the `<pre>` and `<code>` tags in your page.
 
+## Highlight files once
+
+For a static site or a batch of unrelated files, you can save 7 MiB at startup by skipping the edit snapshot. Set the option before the first call to `highlight` or `parse`.
+
+```js
+import { init, highlightSync } from "rosella";
+
+await init({ incremental: false });
+const html = highlightSync("const n = 42;");
+```
+
+For an editor, keep the default so Rosella can reuse work after a change. [Compare both modes](../benchmarks.md#when-to-turn-off-incremental-highlighting).
+
 ## Change the colors
 
 The default theme follows `color-scheme`. Load your overrides after `rosella/style.css`.

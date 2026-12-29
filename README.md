@@ -8,6 +8,10 @@ Fast, accurate, and tiny. 23 KB compressed. Zero GPU dependencies. The fastest o
 
 Inspired by [Shu Ding’s gpu-lexer](https://gpu-lexer.vercel.app/). Rosella explores the same idea without the GPU dependency.
 
+```sh
+npm i rosella
+```
+
 ```js
 import { highlight } from "rosella";
 import "rosella/style.css";

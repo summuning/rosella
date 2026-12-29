@@ -1,4 +1,4 @@
-<img src="./assets/rosella.png" width="160" alt="Rosella" />
+<img src="./assets/rosella.png" width="160" alt="Rosella logo, a splash of liquid silver" />
 
 # Rosella
 

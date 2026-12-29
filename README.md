@@ -4,7 +4,9 @@
 
 Rosella is a probabilistic syntax highlighter powered by a small neural network and WebAssembly SIMD. It runs locally on the CPU without a GPU, grammars or language hints.
 
-The main module is 25.04 kB with Brotli compression. [Compare highlighting speed, accuracy and startup time](./benchmarks.md).
+In our tests, Rosella returned spans for 276 files in 15.62 ms and matched Shiki on 94.62% of token starts in new repositories. The main module is 25.04 kB with Brotli compression.
+
+[Compare tested versions, speed, accuracy and size](./benchmarks.md#tested-versions-and-results).
 
 Inspired by [Shu Ding’s gpu-lexer](https://gpu-lexer.vercel.app/). Rosella explores the same idea without the GPU dependency.
 
@@ -22,7 +24,7 @@ block.innerHTML = await highlight(block.textContent);
 
 For custom rendering, `await parse(source)` returns `{ type, start, end }` spans with UTF-16 offsets.
 
-By default, Rosella saves a snapshot for faster edits. If you highlight each file once, import `init` and call `await init({ incremental: false })` before the first highlight to save 7 MiB at startup. This option is available in the branch build. [Compare both modes](./benchmarks.md#when-to-turn-off-incremental-highlighting).
+Rosella saves a snapshot for faster edits. This branch adds `await init({ incremental: false })` to save 7 MiB of initial WebAssembly memory for one-off files. [Compare both modes](./benchmarks.md#when-to-turn-off-incremental-highlighting).
 
 Tested across 99 languages and formats on an Apple M1 Max.
 

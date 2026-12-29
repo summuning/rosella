@@ -1,105 +1,134 @@
 # Rosella benchmarks
 
-[Speed](#javascript-speed) · [Incremental mode](#when-to-turn-off-incremental-highlighting) · [Accuracy](#accuracy-against-shiki) · [Download](#download-size) · [Startup](#startup-time) · [Memory](#memory) · [Method](#test-details)
+[Overview](#tested-versions-and-results) · [Speed](#javascript-speed) · [Edits](#edits-and-batches) · [Accuracy](#accuracy-against-shiki) · [Download](#download-size) · [Startup](#startup-time) · [Memory](#memory) · [Method](#test-details)
+
+## Tested versions and results
+
+Rosella finished the 276-file batch fastest and had the highest agreement with Shiki on new repositories. Highlights won on batch HTML output and live edits.
+
+| Package | Tested version | Output | 276 files (ms) | Shiki agreement | Brotli (kB) |
+| --- | --- | --- | ---: | ---: | ---: |
+| `rosella` | [`b68811e`](https://github.com/summuning/rosella/commit/b68811e71e0262f0afe1177c4406dc10dc598d66) | Spans | 15.62 | 94.62% | 25.04 |
+| `@pierre/highlights` | 0.7.0 | Tokens | 26.70 | 86.42% | 209.06 |
+| `sugar-high` | 2.9.1 | HTML | 116.19 | 77.16% | 11.45 |
+| `prismjs` | 1.30.0 | HTML | 267.95 | 86.27% | 6.74 |
+| `highlight.js` | 11.13.0 | HTML | 340.04 | 76.55% | 12.77 |
+| `gpu-lexer` | 0.0.7 | Spans | 513.07 | 91.82% | 25.22 |
+| `@wooorm/starry-night` | 3.12.0 | Tree | 3455.53 | 69.99% | 164.22 |
+| `shiki` | 4.8.3 | Tokens | 7708.15 | Reference | 220.16 |
+
+The table sorts libraries by total time using the output shown. We tested Rosella’s branch build with snapshots on by default. The other versions were npm’s latest releases on 29 December 2026.
+
+When both libraries returned HTML for the batch, Highlights took 20.35 ms and Rosella took 22.89 ms. The [four-language Highlights build](#download-size) was 35.10 kB. We used the 190-language build for speed tests and measured startup for both builds.
 
 ## JavaScript speed
 
-We alternated between two JavaScript files at each size. Times are **median milliseconds per file** after warmup. Lower is faster. Rosella saves an edit snapshot by default. Rows marked **off** use `incremental: false`.
+We switched between two files at each size. Times are median milliseconds per call over 11 rounds after warmup. Lower is faster. “Off” means `incremental: false`.
 
 | Library | Output | 1 KiB | 10 KiB | 100 KiB | 1 MiB |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Rosella (default) | Spans | 0.0072 | 0.0578 | 0.6238 | 8.685 |
-| Rosella (off) | Spans | 0.0067 | 0.0557 | 0.6138 | 7.332 |
-| gpu-lexer | Spans | 1.873 | 2.705 | 11.95 | 54.34 |
-| Highlights | Tokens | 0.0064 | 0.1047 | 1.140 | 16.31 |
-| Shiki | Tokens | 1.145 | 11.98 | 138.11 | 1928.05 |
-| Starry Night | Tree | 0.8725 | 9.818 | 99.90 | 1450.18 |
-| Rosella (default) | HTML | 0.0083 | 0.0942 | 0.9325 | 14.71 |
-| Rosella (off) | HTML | 0.0079 | 0.0803 | 0.9050 | 12.71 |
-| Prism | HTML | 0.0675 | 1.170 | 11.78 | 295.50 |
-| Sugar High | HTML | 0.0975 | 1.315 | 9.170 | 161.28 |
-| Highlight.js | HTML | 0.1431 | 1.730 | 18.52 | 219.29 |
+| Rosella (default) | Spans | 0.0074 | 0.0572 | 0.6212 | 7.380 |
+| Rosella (off) | Spans | 0.0074 | 0.0541 | 0.6088 | 7.320 |
+| gpu-lexer | Spans | 1.597 | 2.475 | 11.18 | 52.76 |
+| Highlights | Tokens | 0.0063 | 0.0953 | 1.083 | 15.46 |
+| Shiki | Tokens | 1.083 | 11.17 | 128.73 | 1752.80 |
+| Starry Night | Tree | 0.8700 | 9.650 | 99.54 | 1446.41 |
+| Rosella (default) | HTML | 0.0081 | 0.0906 | 0.9150 | 13.88 |
+| Rosella (off) | HTML | 0.0082 | 0.0844 | 0.9250 | 12.38 |
+| Highlights | HTML | 0.0041 | 0.0703 | 0.9025 | 11.96 |
+| Prism | HTML | 0.0658 | 1.143 | 11.91 | 292.64 |
+| Sugar High | HTML | 0.0367 | 0.3812 | 3.970 | 67.56 |
+| Highlight.js | HTML | 0.1294 | 1.518 | 15.95 | 196.34 |
 
-Compare rows with the same output. Spans give offsets and types. HTML includes escaped source and markup. Highlights and Shiki return tokens, and Starry Night builds a syntax tree. Timings exclude rendering.
+At 1 KiB, Highlights returned themed tokens faster than Rosella returned spans. Their timing ranges overlapped. Rosella returned spans faster at 10 KiB, 100 KiB and 1 MiB. The 100 KiB HTML times were close and their ranges overlapped.
 
-## When to turn off incremental highlighting
+Spans contain offsets and types. Tokens include source text. HTML includes markup and escaped text. Highlights used `codeToTokens` or `codeToHtml` with UTF-8 decoding inside the timer. No test includes rendering.
 
-For static sites and batch jobs, call `await init({ incremental: false })` before the first highlight. This saves **7 MiB at startup**. Every call scans the whole input. The download and output stay the same. When we switched between two 1 MiB files, producing spans took 7.33 ms with the snapshot off and 8.69 ms with it on.
+## Edits and batches
 
-For an editor, keep the default. On 100 KiB of JavaScript, a one-character edit took **0.1250 ms** for spans with the snapshot and **0.5075 ms** without it. [The first initialization sets the mode](docs/api.md#initialization).
+The batch column totals one pass over 276 distinct JavaScript, TypeScript, Python and Rust files. The other columns show median milliseconds per call on one JavaScript file.
 
-### Repeats, edits and batches
-
-Repeat and edit times are milliseconds per call on one JavaScript file. The last column gives the total milliseconds for one pass over 276 distinct JavaScript, TypeScript, Python and Rust files.
-
-| Library | Output | Repeat 100 KiB | Edit 100 KiB | 276 files, total |
+| Library | Output | 276 files, total | Repeat 100 KiB | Edit 100 KiB |
 | --- | --- | ---: | ---: | ---: |
-| Rosella (default) | Spans | 0.1030 | 0.1250 | 16.28 |
-| Rosella (off) | Spans | 0.4637 | 0.5075 | 15.37 |
-| gpu-lexer | Spans | 14.11 | 10.96 | 463.38 |
-| Highlights | Tokens | 0.9550 | 0.9600 | 27.66 |
-| Shiki | Tokens | 97.10 | 97.70 | 9223.85 |
-| Starry Night | Tree | 56.66 | 55.77 | 3400.11 |
-| Rosella (default) | HTML | 0.2667 | 0.3450 | 23.01 |
-| Rosella (off) | HTML | 0.6717 | 0.7200 | 23.79 |
-| Prism | HTML | 8.045 | 8.115 | 278.70 |
-| Sugar High | HTML | 11.06 | 10.80 | 279.81 |
-| Highlight.js | HTML | 15.90 | 15.33 | 357.06 |
+| Rosella (default) | Spans | 15.62 | 0.0997 | 0.1725 |
+| Rosella (off) | Spans | 15.95 | 0.4725 | 0.5550 |
+| gpu-lexer | Spans | 513.07 | 14.47 | 13.86 |
+| Highlights | Tokens | 26.70 | 0.9425 | 0.9900 |
+| Shiki | Tokens | 7708.15 | 91.04 | 94.81 |
+| Starry Night | Tree | 3455.53 | 57.12 | 58.42 |
+| Rosella (default) | HTML | 22.89 | 0.2650 | 0.3275 |
+| Rosella (off) | HTML | 23.18 | 0.6933 | 0.7425 |
+| Highlights | HTML | 20.35 | 0.5967 | 0.6400 |
+| Prism | HTML | 267.95 | 8.165 | 8.357 |
+| Sugar High | HTML | 116.19 | 3.820 | 3.803 |
+| Highlight.js | HTML | 340.04 | 13.22 | 13.98 |
+| Highlights live | Line ranges | — | — | 0.0400 |
+
+Highlights’ `LiveTokenizer.applyEdits` took 0.0400 ms per edit. It received the changed range and replacement text and updated its stored tokens synchronously. Rosella received the full edited text and returned every span in 0.1725 ms. Running Highlights’ `codeToTokens` on the entire edited file took 0.9900 ms.
+
+We replayed all 22 one-character edits after timing. Every line’s text, colors and font styles matched a fresh Highlights parse. The live timing excludes reading back the full document. Highlights won the live edit test in all five Chrome launches. Median edit times ranged from 0.0325 to 0.0400 ms for Highlights live and 0.1725 to 0.2025 ms for Rosella. The table uses the first launch.
+
+### When to turn off incremental highlighting
+
+For editors, keep the default. For one-off files, call `await init({ incremental: false })` before parsing or highlighting to save 7 MiB of initial WASM memory. [The first call sets the mode](docs/api.md#initialization). Switching it off took slightly longer on the 276-file batch in this run.
 
 <details>
-<summary>Repeated JavaScript by size and timing ranges</summary>
+<summary>Repeated JavaScript and timing ranges</summary>
 
-These calls reuse the same input. Times are medians in milliseconds per call.
+These calls reuse the same input. Times are median milliseconds per call. Highlights also had a lower median than Rosella for repeated 1 KiB HTML.
 
 | Library | Output | 1 KiB | 10 KiB | 100 KiB | 1 MiB |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Rosella (default) | Spans | 0.0026 | 0.0126 | 0.1030 | 3.705 |
-| Rosella (off) | Spans | 0.0057 | 0.0512 | 0.4637 | 7.580 |
-| gpu-lexer | Spans | 1.985 | 3.410 | 14.11 | 67.83 |
-| Highlights | Tokens | 0.0061 | 0.0767 | 0.9550 | 17.36 |
-| Shiki | Tokens | 0.6525 | 8.850 | 97.10 | 2275.05 |
-| Starry Night | Tree | 0.5425 | 8.545 | 56.66 | 1606.68 |
-| Rosella (default) | HTML | 0.0033 | 0.0295 | 0.2667 | 7.570 |
-| Rosella (off) | HTML | 0.0065 | 0.0657 | 0.6717 | 13.48 |
-| Prism | HTML | 0.0475 | 0.9850 | 8.045 | 181.31 |
-| Sugar High | HTML | 0.0836 | 1.235 | 11.06 | 248.44 |
-| Highlight.js | HTML | 0.1067 | 1.665 | 15.90 | 232.56 |
+| Rosella (default) | Spans | 0.0029 | 0.0132 | 0.0997 | 3.755 |
+| Rosella (off) | Spans | 0.0059 | 0.0513 | 0.4725 | 7.660 |
+| gpu-lexer | Spans | 1.985 | 3.425 | 14.47 | 69.31 |
+| Highlights | Tokens | 0.0061 | 0.0720 | 0.9425 | 16.86 |
+| Shiki | Tokens | 0.6475 | 8.485 | 91.04 | 2108.45 |
+| Starry Night | Tree | 0.5500 | 8.745 | 57.12 | 1617.07 |
+| Rosella (default) | HTML | 0.0034 | 0.0300 | 0.2650 | 7.755 |
+| Rosella (off) | HTML | 0.0066 | 0.0667 | 0.6933 | 11.88 |
+| Highlights | HTML | 0.0032 | 0.0498 | 0.5967 | 13.88 |
+| Prism | HTML | 0.0483 | 0.9750 | 8.165 | 189.33 |
+| Sugar High | HTML | 0.0320 | 0.3267 | 3.820 | 71.37 |
+| Highlight.js | HTML | 0.0994 | 1.455 | 13.22 | 212.79 |
 
-The ranges below show the fastest and slowest of 11 rounds for Rosella's span output.
+Fastest and slowest rounds on 100 KiB of JavaScript follow. The Highlights edit columns here use full-file calls. Live edits ranged from 0.0275 to 0.0825 ms.
 
-| 100 KiB spans | Default, ms | Off, ms |
-| --- | ---: | ---: |
-| Switch files | 0.5938 to 0.7462 | 0.5850 to 0.6388 |
-| Repeat | 0.0943 to 0.1267 | 0.4500 to 0.5725 |
-| Edit | 0.1125 to 0.3275 | 0.4825 to 0.6600 |
+| 100 KiB, ms | Rosella spans | Highlights tokens | Rosella HTML | Highlights HTML |
+| --- | ---: | ---: | ---: | ---: |
+| Switch | 0.5913 to 0.6575 | 1.035 to 1.550 | 0.8900 to 0.9725 | 0.8750 to 0.9475 |
+| Repeat | 0.0941 to 0.1212 | 0.8875 to 0.9750 | 0.2592 to 0.2725 | 0.5683 to 0.6133 |
+| Edit | 0.1100 to 0.3475 | 0.8875 to 1.335 | 0.3025 to 0.5850 | 0.6100 to 0.7225 |
 
 </details>
 
 ## Accuracy against Shiki
 
-We compared nine highlight types at token starts. Higher percentages mean closer agreement with Shiki. Two highlighters can disagree and both produce valid highlighting.
+Each percentage measures agreement with Shiki 4.8.3 at token starts across nine classes. Both Rosella modes produced identical spans and HTML on all 4,883 inputs.
 
-| Library | Validation | New repositories | Minified JS |
-| --- | ---: | ---: | ---: |
-| Rosella (default) | 93.50% | 94.64% | 89.83% |
-| Rosella (off) | 93.50% | 94.64% | 89.83% |
-| gpu-lexer | 90.91% | 91.85% | 83.36% |
-| Highlights | 87.40% | 86.32% | 83.43% |
-| Prism | 83.81% | 86.28% | 83.54% |
-| Sugar High | 73.75% | 75.83% | 78.44% |
-| Highlight.js | 74.67% | 76.14% | 70.04% |
-| Starry Night | 72.21% | 70.85% | 65.74% |
+| Library | Validation | New repos | Minified JS | Readable | Golfed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rosella (default) | 92.75% | 94.62% | 89.83% | 96.71% | 92.96% |
+| Rosella (off) | 92.75% | 94.62% | 89.83% | 96.71% | 92.96% |
+| gpu-lexer | 90.17% | 91.82% | 83.36% | 91.88% | 85.86% |
+| Highlights | 86.88% | 86.42% | 83.44% | 83.41% | 75.73% |
+| Prism | 83.86% | 86.27% | 83.54% | 89.35% | 85.50% |
+| Sugar High | 77.01% | 77.16% | 78.50% | 73.24% | 68.91% |
+| Highlight.js | 74.42% | 76.55% | 70.04% | 74.36% | 61.50% |
+| Starry Night | 71.05% | 69.99% | 65.86% | 52.26% | 45.86% |
 
-The shared sets cover languages supported by all libraries. We tested 494 validation files in 27 languages and 2,637 files in 25 languages from repositories excluded from training. The minified set contains 407 JavaScript files processed by esbuild.
+Highlights matched Shiki more often than Rosella on Go, HTML, JSON, Swift and TOML in the new-repository set. On validation it also won on C++, Go, HTML, Ruby, Swift and TOML. Rosella had higher overall agreement on both sets.
 
-Across all 99 languages and formats, Rosella matched Shiki on 92.58% of token starts in 1,330 validation files and 94.09% in 3,046 files from new repositories. We also compared the complete spans and HTML from both modes on all 4,883 inputs, including the snippets below. They matched exactly.
+We kept the earlier shared sets fixed at 494 validation files in 27 languages and 2,637 files in 25 languages from new repositories. We also tested 407 minified JavaScript files. Across all 99 languages and formats, Rosella scored 92.24% on 1,330 validation files and 94.08% on 3,046 files from new repositories.
+
+We regenerated both references. Moving from Shiki 4.4.3 to 4.8.3 changed 6,084 of 1,289,479 (0.47%) validation labels and 5,118 of 3,028,994 (0.17%) new-repository labels across the full sets. On the shared sets, Rosella’s agreement fell by 0.758 points on validation and 0.017 points on new repositories. In GraphQL alone, 3,954 token starts moved from string to comment. The minified and snippet labels were unchanged.
 
 <details>
 <summary>Code golf results</summary>
 
-We tested 50 snippets before and after shortening them. Each of five languages contributed ten pairs. The weighted columns use GitHub activity in Q1 2026 for JavaScript, Python, TypeScript, Shell and Dockerfile. The last two columns count each of the 806 tokens in the shortened snippets equally.
+We tested ten pairs each in JavaScript, Python, TypeScript, Shell and Dockerfile. Readable and golfed scores weight languages by GitHub activity in Q1 2026. The last two columns count all 806 golfed tokens equally.
 
-| Library | Readable, weighted | Golfed, weighted | Matches out of 806 | Golfed, by token |
+| Library | Readable | Golfed | Matches out of 806 | By token |
 | --- | ---: | ---: | ---: | ---: |
 | Rosella (default) | 96.71% | 92.96% | 754 | 93.55% |
 | Rosella (off) | 96.71% | 92.96% | 754 | 93.55% |
@@ -107,79 +136,71 @@ We tested 50 snippets before and after shortening them. Each of five languages c
 | Highlights | 83.41% | 75.73% | 598 | 74.19% |
 | Prism | 89.35% | 85.50% | 678 | 84.12% |
 | Sugar High | 73.24% | 68.91% | 545 | 67.62% |
-| Highlight.js | 74.59% | 60.92% | 490 | 60.79% |
-| Starry Night | 51.73% | 45.17% | 355 | 44.04% |
+| Highlight.js | 74.36% | 61.50% | 491 | 60.92% |
+| Starry Night | 52.26% | 45.86% | 359 | 44.54% |
 
 </details>
 
 ## Download size
 
-Sizes use Brotli quality 11 and decimal kB. Both Rosella modes and both output formats share one module. CSS is optional. The main module grew by 135 bytes from 0.2.1.
+Decimal kB after Brotli quality 11. Both Rosella modes share one download. The standard SIMD fallback adds 9.58 kB, for 34.62 kB total. CSS is optional.
 
 | Library | Brotli kB |
 | --- | ---: |
 | Prism | 6.74 |
-| Sugar High | 9.15 |
-| Highlight.js | 12.43 |
+| Sugar High | 11.45 |
+| Highlight.js | 12.77 |
 | Rosella | 25.04 |
 | gpu-lexer | 25.22 |
-| Highlights | 99.05 |
-| Starry Night | 164.16 |
-| Shiki | 207.43 |
+| Highlights core | 35.10 |
+| Starry Night | 164.22 |
+| Highlights | 209.06 |
+| Shiki | 220.16 |
 
-Browsers without Relaxed SIMD fetch an additional 9.58 kB for Rosella, for a total of 34.62 kB. Prism, Highlight.js, Starry Night and Shiki include the four benchmark languages. Starry Night includes Oniguruma.
+The Highlights row includes 190 languages, the Pierre Dark theme and the three APIs tested. Keeping every export and theme costs 239.37 kB. The full npm archive is 2,287,152 bytes before unpacking. The four-language build uses `@pierre/highlights/core` with JavaScript, TypeScript, Python and Rust. JavaScript shares the TypeScript module.
+
+Prism, Highlight.js, Starry Night and Shiki include the four benchmark languages. Starry Night includes Oniguruma.
 
 ## Startup time
 
-Times are median milliseconds over 11 runs on localhost with caching disabled. A cold run starts a new Chrome process. A warm run opens a new page in the same process. First result includes import, initialization and highlighting 10 KiB of JavaScript. Browser launch is excluded.
+Median milliseconds over 11 runs on localhost with caching disabled. Cold runs use a new Chrome process. Warm runs open a new page in the same process. First result includes import, initialization and highlighting 10 KiB of JavaScript. Browser launch is excluded.
 
 | Library | Output | Cold import | Cold first result | Warm first result |
 | --- | --- | ---: | ---: | ---: |
-| Rosella (default) | Spans | 3.130 | 6.250 | 5.940 |
-| Rosella (off) | Spans | 3.040 | 6.300 | 5.835 |
-| gpu-lexer | Spans | 2.855 | 31.91 | 13.29 |
-| Highlights | Tokens | 6.460 | 8.185 | 7.840 |
-| Shiki | Tokens | 36.66 | 129.12 | 127.77 |
-| Starry Night | Tree | 16.93 | 70.11 | 67.55 |
-| Rosella (default) | HTML | 3.010 | 6.040 | 5.890 |
-| Rosella (off) | HTML | 3.150 | 6.190 | 5.920 |
-| Prism | HTML | 4.285 | 8.505 | 8.305 |
-| Sugar High | HTML | 3.210 | 8.825 | 8.390 |
-| Highlight.js | HTML | 5.680 | 15.37 | 14.29 |
+| Rosella (default) | Spans | 3.390 | 6.535 | 6.375 |
+| Rosella (off) | Spans | 3.430 | 6.505 | 6.100 |
+| gpu-lexer | Spans | 3.295 | 36.73 | 14.13 |
+| Highlights | Tokens | 5.200 | 8.590 | 8.135 |
+| Shiki | Tokens | 26.33 | 116.49 | 113.55 |
+| Starry Night | Tree | 17.98 | 72.62 | 69.58 |
+| Rosella (default) | HTML | 3.200 | 6.435 | 6.220 |
+| Rosella (off) | HTML | 3.345 | 6.695 | 6.175 |
+| Highlights | HTML | 4.885 | 7.950 | 7.490 |
+| Prism | HTML | 4.645 | 8.995 | 8.750 |
+| Sugar High | HTML | 4.600 | 7.010 | 6.370 |
+| Highlight.js | HTML | 6.295 | 16.21 | 14.96 |
+| Highlights core | Tokens | 4.980 | 7.185 | 6.590 |
 
 ## Memory
 
-We measured WebAssembly memory in order on Node.js 26.13.1. The figures exclude the JavaScript heap.
+WebAssembly linear memory on Node.js 26.13.1, excluding the JavaScript heap. We measured each row in order.
 
-| Rosella mode | After init | After 100 KiB JS | After 1 MiB JS |
+| Rosella | After init, MiB | After 100 KiB JS | After 1 MiB JS |
 | --- | ---: | ---: | ---: |
-| Rosella (default) | 13.56 MiB | 13.56 MiB | 20.00 MiB |
-| Rosella (off) | 6.56 MiB | 6.56 MiB | 13.50 MiB |
+| Rosella (default) | 13.56 | 13.56 | 20.00 |
+| Rosella (off) | 6.56 | 6.56 | 13.50 |
 
-Compared with 0.2.1, the default mode uses the same memory at all three sizes. The snapshot accounts for 6.5 MiB. Turning it off also reduces the initial scratch space by 0.5 MiB. Larger inputs grow the scratch space as needed.
-
-By default, Rosella can reuse up to 1 MiB of UTF-8 source and predictions for up to 524,288 tokens. Larger files still work. Previous source text can remain in memory until you discard the module.
+The snapshot uses 6.5 MiB. Turning it off also saves 0.5 MiB of initial scratch space. By default, Rosella can reuse up to 1 MiB of UTF-8 source and predictions for up to 524,288 tokens. Larger files still work. Previous input can remain in memory until you discard the module.
 
 ## Test details
 
-- We tested Rosella commit `f0ea764` on an Apple M1 Max with 10 CPU cores, 32 GPU cores and 64 GB of memory, using Chrome 159.0.8154.113 on macOS 26.5.2. The snapshot option is unreleased.
-- We used gpu-lexer 0.0.7, Highlights 0.2.0, Shiki 4.4.3, Starry Night 3.11.0, Prism 1.30.0, Sugar High 2.3.1 and Highlight.js 11.12.0.
-- Rosella used CPU SIMD. gpu-lexer used hardware WebGPU. Workers were disabled. Grammar libraries received language hints.
-- We warmed up each library, rotated the order and checked output outside the timer. Speed tables report the median of 11 rounds except for the single 276-file pass. Each edit inserts or replaces one character.
-- The JavaScript samples use prefixes of Lodash 4.17.21 through 100 KiB and Three.js 0.97.0 at 1 MiB. The alternating test pairs each sample with a similarly sized prefix of Terser 5.51.4. Sizes are approximate. The 10 KiB pair contains 10,222 and 8,729 bytes because we cut at line breaks.
-- We scored up to 24,000 UTF-16 code units per file. We used gpu-lexer predictions to group Shiki labels and fitted other libraries' token mappings on the test files. This can favor those libraries. We reviewed the file and golf results during development and added the minified test after training.
-- Starry Night failed on two AWK files and one regular expression file. Neither language appears in the shared accuracy table.
+- Tested 29 December 2026 on an Apple M1 Max with 10 CPU cores, 32 GPU cores and 64 GiB of memory, macOS 26.5.2 and Chrome 159.0.8154.113.
+- Rosella used CPU SIMD. gpu-lexer used hardware WebGPU. Workers were disabled. Grammar libraries received language hints. We rotated the order and checked output outside the timer.
+- The JavaScript tests pair Lodash 4.17.21 through 100 KiB and Three.js 0.97.0 at 1 MiB with Terser 5.51.4. We cut at line breaks. The 10 KiB pair contains 10,222 and 8,729 bytes.
+- We scored up to 24,000 UTF-16 code units per file. The fixed mapping from Shiki scopes to nine classes uses gpu-lexer predictions. We refitted native token names to the most frequent matching class on the validation and new-repository sets, which can favor those libraries. For Highlights, a custom theme gave every token name a unique color. We checked all 65 observed names, including three absent from the previous mapping.
+- We reviewed file and golf results during development. The minified test was added after training.
+- Starry Night failed on two AWK files and one regular-expression file. They fall outside the shared sets.
 
-<details>
-<summary>Earlier releases</summary>
-
-These figures come from the [0.2.0 benchmark run](https://github.com/summuning/rosella/releases/download/v0.2.0/rosella-0.2.0-benchmarks.json). Version 0.2.1 changed only the [standard SIMD fallback](https://github.com/summuning/rosella/releases/download/v0.2.1/rosella-0.2.1-benchmarks.json). The timings below use spans on 100 KiB of JavaScript.
-
-| Version | Repeat | Edit | New repository agreement | Brotli | Memory after init |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 0.2.0 | 0.1010 ms | 0.1125 ms | 94.64% | 24.91 kB | 13.56 MiB |
-| 0.1.0 | 0.5900 ms | 0.6075 ms | 94.00% | 23.43 kB | 6.56 MiB |
-
-</details>
+Earlier benchmark data is available for [0.2.0](https://github.com/summuning/rosella/releases/download/v0.2.0/rosella-0.2.0-benchmarks.json) and [0.2.1](https://github.com/summuning/rosella/releases/download/v0.2.1/rosella-0.2.1-benchmarks.json).
 
 [Guide](docs/guide.md) · [API](docs/api.md) · [Integrations](docs/integrations.md) · [How it works](docs/internals.md)

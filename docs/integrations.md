@@ -19,7 +19,7 @@ Extract the [browser build](https://github.com/summuning/rosella/releases/downlo
 
 ## Node.js
 
-Save as `highlight.mjs` and run `node highlight.mjs`. This example skips the snapshot because it highlights the source once.
+Save as `highlight.mjs` and run `node highlight.mjs`. On this branch, skipping the snapshot saves [7 MiB at startup](../benchmarks.md#memory) for one-off files.
 
 ```js
 import { init, highlight } from "rosella";

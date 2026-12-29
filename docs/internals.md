@@ -24,4 +24,6 @@ Skipping the snapshot saves 6.5 MiB. Rosella also reserves 0.5 MiB less scratch 
 
 Rosella predicts labels without a grammar. It can misclassify ambiguous names and short fragments. Use a parser if you need a syntax tree or syntax errors.
 
-[Memory use](../benchmarks.md#memory) · [Accuracy against Shiki](../benchmarks.md#accuracy-against-shiki) · [API reference](api.md)
+Our [accuracy tests](../benchmarks.md#accuracy-against-shiki) compare Rosella’s predictions with Shiki 4.8.3 at token starts. Updating Shiki can change that score even when Rosella’s predictions stay the same.
+
+[Memory use](../benchmarks.md#memory) · [Tested versions](../benchmarks.md#tested-versions-and-results) · [API reference](api.md)

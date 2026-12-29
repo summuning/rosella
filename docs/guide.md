@@ -24,7 +24,7 @@ block.innerHTML = await highlight(block.textContent);
 
 ## Highlight files once
 
-For a static site or a batch of unrelated files, you can save 7 MiB at startup by skipping the edit snapshot. Set the option before the first call to `highlight` or `parse`.
+For a static site or a batch of unrelated files, skip the snapshot to save 7 MiB of initial WebAssembly memory. This option requires the branch build. Call `init` before the first `highlight` or `parse`.
 
 ```js
 import { init, highlightSync } from "rosella";
@@ -33,7 +33,7 @@ await init({ incremental: false });
 const html = highlightSync("const n = 42;");
 ```
 
-For an editor, keep the default so Rosella can reuse work after a change. [Compare both modes](../benchmarks.md#when-to-turn-off-incremental-highlighting).
+For an editor, keep the default. Pass the full source after each change. Rosella reuses the unchanged parts and returns the complete result. [Compare edit times](../benchmarks.md#edits-and-batches).
 
 ## Change the colors
 

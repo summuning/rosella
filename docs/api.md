@@ -1,0 +1,56 @@
+# Rosella API
+
+Import named exports from `rosella`. All four highlighting functions take a source string. The async functions initialize Rosella on first use.
+
+| Signature | Result |
+| --- | --- |
+| `highlight(code: string): Promise<string>` | Escaped HTML for the inside of a `<code>` element. |
+| `parse(code: string): Promise<Span[]>` | Consecutive spans covering the source. |
+| `init(): Promise<void>` | Loads the model once. Repeated calls return the same promise. |
+| `highlightSync(code: string): string` | Same HTML as `highlight` after initialization. |
+| `parseSync(code: string): Span[]` | Same spans as `parse` after initialization. |
+
+```js
+import { init, highlightSync, parseSync } from "rosella";
+
+await init();
+const html = highlightSync("const n = 42;");
+const spans = parseSync("const n = 42;");
+```
+
+Empty input returns `""` for HTML and `[]` for spans. Each parse returns a new array.
+
+## Types
+
+`TYPES` is a frozen array. `TokenType` and `Span` are TypeScript exports.
+
+```ts
+export declare const TYPES: readonly [
+	"plain", "comment", "string", "number", "keyword",
+	"type", "function", "constant", "operator"
+];
+
+export type TokenType = (typeof TYPES)[number];
+
+export interface Span {
+	type: TokenType;
+	start: number;
+	end: number;
+}
+```
+
+Offsets use UTF-16 code units. `start` is inclusive and `end` is exclusive. Use `code.slice(start, end)` to get the text. One span can cover several tokens and whitespace.
+
+HTML uses `rosella-` followed by the type, such as `rosella-string`. Plain text has no wrapper.
+
+## Errors
+
+| Condition | Error |
+| --- | --- |
+| Synchronous call before initialization finishes | `Error` |
+| Input is not a string | `TypeError` |
+| UTF-8 input is 256 MiB or larger | `RangeError` |
+
+Async calls reject on errors. Initialization can fail if the runtime lacks WebAssembly SIMD or cannot load the fallback module.
+
+[Guide](guide.md) · [Integrations](integrations.md) · [Memory and limits](../benchmarks.md#memory)

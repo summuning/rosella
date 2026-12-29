@@ -29,49 +29,33 @@ pub unsafe fn load<T>(p: *const T) -> v128 {
     v128_load(p as *const v128)
 }
 
-/// Halves two vectors of partial bit masks into one: neighbouring bytes are merged.
-#[inline(always)]
-unsafe fn squeeze(a: v128, b: v128) -> v128 {
-    v128_or(
-        i8x16_shuffle::<0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30>(a, b),
-        i8x16_shuffle::<1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31>(a, b),
-    )
-}
-
-/// Bit masks of one 64-byte block: word bytes, newlines, blanks (newline included).
-/// Built with shuffles, because V8 needs ten instructions for each `bitmask` on Arm.
+/// The high nibble selects a character group. The low nibble selects
+/// all groups containing the byte. Intersection gives one bit or zero.
+/// Bits 0..4 are word bytes and bits 5..6 are whitespace.
 #[inline(always)]
 pub unsafe fn masks(p: *const u8) -> [u64; 3] {
-    let bit = u8x16(1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128);
     let kinds = |k: usize| {
         let x = load(p.add(16 * k));
-        let low = v128_or(x, u8x16_splat(0x20));
-        let word = v128_or(
-            v128_or(
-                u8x16_lt(u8x16_sub(low, u8x16_splat(b'a')), u8x16_splat(26)),
-                u8x16_lt(u8x16_sub(x, u8x16_splat(b'0')), u8x16_splat(10)),
-            ),
-            v128_or(u8x16_eq(x, u8x16_splat(b'_')), i8x16_shr(x, 7)),
+        let low = u8x16(
+            0x5d, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x1f, 0x3f, 0x3e, 0x32, 0x32, 0x32, 0x12, 0x16,
         );
-        let blank = v128_or(
-            u8x16_eq(x, u8x16_splat(b' ')),
-            u8x16_lt(u8x16_sub(x, u8x16_splat(9)), u8x16_splat(5)),
+        let high = u8x16(32, 0, 64, 1, 2, 4, 2, 8, 16, 16, 16, 16, 16, 16, 16, 16);
+        let kind = v128_and(
+            i8x16_swizzle(high, u8x16_shr(x, 4)),
+            i8x16_swizzle(low, v128_and(x, u8x16_splat(15))),
         );
-        [
-            v128_and(word, bit),
-            v128_and(u8x16_eq(x, u8x16_splat(b'\n')), bit),
-            v128_and(blank, bit),
-        ]
+        let word = u8x16_lt(u8x16_sub(kind, u8x16_splat(1)), u8x16_splat(31));
+        let blank = u8x16_gt(kind, u8x16_splat(31));
+        [word, u8x16_eq(x, u8x16_splat(10)), blank]
     };
     let (a, b, c, d) = (kinds(0), kinds(1), kinds(2), kinds(3));
-    let half = |i: usize| squeeze(squeeze(a[i], b[i]), squeeze(c[i], d[i]));
-    let (word, line, blank) = (half(0), half(1), half(2));
-    let both = squeeze(word, blank);
-    [
-        u64x2_extract_lane::<0>(both),
-        u64x2_extract_lane::<0>(squeeze(line, line)),
-        u64x2_extract_lane::<1>(both),
-    ]
+    let bits = |i: usize| {
+        i8x16_bitmask(a[i]) as u64
+            | (i8x16_bitmask(b[i]) as u64) << 16
+            | (i8x16_bitmask(c[i]) as u64) << 32
+            | (i8x16_bitmask(d[i]) as u64) << 48
+    };
+    [bits(0), bits(1), bits(2)]
 }
 
 /// Position of the lowest set bit. V8 calls out to C for `ctz` on Arm, but `clz` is one instruction.

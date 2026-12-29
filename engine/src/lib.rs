@@ -1,5 +1,5 @@
 //! Finds tokens, gives each a one-byte code, runs two machines that are byte tables, and lets a small network
-//! pick each token's class. The final classifier uses integer arithmetic.
+//! pick each token's class. Integer scoring, floating-point file vote.
 //!
 //!   file  = argmax V * sum over a sample of P[code] * (1 + Q[code before] + G[gap])
 //!   x     = event[file][gap][code]
@@ -9,6 +9,7 @@
 #![feature(optimize_attribute)]
 #![no_std]
 use core::arch::wasm32::*;
+
 include!("router.rs");
 mod packed;
 mod text;
@@ -83,9 +84,8 @@ const _: () = assert!(X < 256 && Y < 256 && S < 256 && T <= 256);
 
 type Row = [i8; R];
 /// Slots of the table of words seen before. A new word replaces the one in its slot.
-const SLOTS: usize = 8192;
-const FIND: usize = 4 * 2048;
-const _: () = assert!(V <= FIND / 2);
+const SLOTS: usize = 32768;
+const _: () = assert!(BITS <= 18);
 
 #[repr(C, align(16))]
 pub struct Engine {
@@ -102,9 +102,15 @@ pub struct Engine {
     back: [u16; T * ROW],
     /// s', at [s][y or x].
     fore: [u8; S * ROW],
-    /// Class of each character, and the code of a symbol by its class and that of the character right after it.
+    /// Positions and counts of word ends in an eight-byte mask.
+    ends: [[u32; 4]; 256],
+    rank: [u8; 256],
+    /// Character flags of a word, then the class of each character for a pair.
+    word_flags: [u8; 256],
     class: [u8; 256],
     pair: [[u8; 64]; 64],
+    /// Expanded pair lookup, indexed by the next two bytes, in little endian order.
+    raw: [u8; 65536],
     /// Code of an unknown word: 16 times its first character, plus the kinds of all.
     unknown: [u8; 2048],
     /// P, then Q, by code, and 1 + G by gap. And V.
@@ -122,15 +128,17 @@ pub struct Engine {
     event: [[[u8; CODES]; GAPS]; KINDS],
     /// The networks that make `back` and `fore`.
     machine: [Machine; 2],
-    /// Top BITS bits of each known word's hash, and its code.
     /// Sums of rows that belong together: code and kind of file, made when a kind is first met; and state, event and message
     /// of the right-to-left machine, made with their entry of `back`.
     kind_rows: [[Row; CODES]; KINDS],
     kind_met: [bool; KINDS],
+
     step_rows: [Row; 256 * 256],
+    /// Top BITS bits of each known word hash, and its code.
     vocab: [u32; V],
     word_code: [u8; V],
-    find: [u16; FIND],
+    /// Word code plus one indexed by the hash used when exporting the vocabulary.
+    direct: [u16; 1 << BITS],
     /// Hash without its low byte, and the word's code there.
     seen: [u64; SLOTS],
     word_at: [u32; WINDOW + 80],
@@ -159,18 +167,11 @@ pub unsafe extern "C" fn engine() -> *mut u8 {
     &raw mut E as *mut u8
 }
 
-/// Row of the word with this hash, 0 if unknown.
-#[inline(never)]
+/// Code plus one for this word, zero if unknown.
+#[inline(always)]
 unsafe fn known(e: &Engine, hash: u32) -> usize {
     let h = (hash ^ (hash >> 15)).wrapping_mul(MULTIPLY) >> (32 - BITS);
-    let mut p = h as usize % FIND;
-    loop {
-        let i = e.find[p] as usize;
-        if i == 0 || e.vocab[i - 1] == h {
-            return i;
-        }
-        p = (p + 1) % FIND;
-    }
+    *e.direct.as_ptr().add(h as usize) as usize
 }
 /// Call once, with the rest in place.
 unsafe fn init() {
@@ -178,12 +179,28 @@ unsafe fn init() {
     (&raw mut e.event as *mut u8).write_bytes(NEW as u8, core::mem::size_of_val(&e.event));
     (&raw mut e.back as *mut u8).write_bytes(NEW as u8, core::mem::size_of_val(&e.back));
     (&raw mut e.fore as *mut u8).write_bytes(NEW as u8, core::mem::size_of_val(&e.fore));
-    for i in 0..V {
-        let mut p = e.vocab[i] as usize % FIND;
-        while e.find[p] != 0 {
-            p = (p + 1) % FIND;
+    for b in 0..256 {
+        e.word_flags[b] = class(b as u8) & 15;
+        if b & (b << 1) == 0 {
+            e.rank[b] = each(b as u64, |k, bit| e.ends[b][k] = bit) as u8;
         }
-        e.find[p] = i as u16 + 1;
+    }
+    // Non-ASCII bytes start words, whose temporary codes are replaced later.
+    for b in 0..128 {
+        for a in 0..128 {
+            e.raw[b * 256 + a] = e.pair[e.class[a] as usize][e.class[b] as usize];
+        }
+    }
+    // As the second byte, every non-ASCII byte has the class of a lowercase letter.
+    for b in 128..256 {
+        core::ptr::copy_nonoverlapping(
+            e.raw.as_ptr().add(b'a' as usize * 256),
+            e.raw.as_mut_ptr().add(b * 256),
+            128,
+        );
+    }
+    for i in 0..V {
+        e.direct[e.vocab[i] as usize] = e.word_code[i] as u16 + 1;
     }
 }
 
@@ -194,7 +211,7 @@ unsafe fn init() {
 unsafe fn describe(e: &Engine, word: &[u8]) -> u8 {
     let (mut hash, mut lower, mut kinds) = (SEED, SEED, 0);
     for &b in word {
-        kinds |= class(b) & 15;
+        kinds |= e.word_flags[b as usize];
         hash = (hash ^ b as u32).wrapping_mul(PRIME);
         lower = (lower ^ b.to_ascii_lowercase() as u32).wrapping_mul(PRIME);
     }
@@ -205,7 +222,7 @@ unsafe fn describe(e: &Engine, word: &[u8]) -> u8 {
     if i == 0 {
         e.unknown[word[0].min(127) as usize * 16 + kinds as usize]
     } else {
-        e.word_code[i - 1]
+        (i - 1) as u8
     }
 }
 
@@ -230,57 +247,53 @@ unsafe fn dot(acc: v128, w: v128, x: v128) -> v128 {
 /// Numbers of seven bits: the sum of the parts, less four bits.
 #[inline(never)]
 #[optimize(size)]
-unsafe fn hidden(parts: &[*const i16], to: &mut [v128; H / 16]) {
+unsafe fn hidden(parts: &[*const i16], to: &mut [v128; H / 4]) {
     for i in 0..H / 16 {
         let (mut lo, mut hi) = (i16x8_splat(0), i16x8_splat(0));
         for p in parts {
             lo = i16x8_add_sat(lo, load(p.add(16 * i)));
             hi = i16x8_add_sat(hi, load(p.add(16 * i + 8)));
         }
-        to[i] = i8x16_max(
+        let x = i8x16_max(
             i8x16_narrow_i16x8(i16x8_shr(lo, 4), i16x8_shr(hi, 4)),
             i8x16_splat(0),
         );
+        // All the output groups read these same four broadcasts.
+        to[4 * i] = i32x4_shuffle::<0, 0, 0, 0>(x, x);
+        to[4 * i + 1] = i32x4_shuffle::<1, 1, 1, 1>(x, x);
+        to[4 * i + 2] = i32x4_shuffle::<2, 2, 2, 2>(x, x);
+        to[4 * i + 3] = i32x4_shuffle::<3, 3, 3, 3>(x, x);
     }
 }
 /// Largest output of a small network for these hidden numbers.
-#[inline(never)]
-#[optimize(size)]
-unsafe fn largest(
-    w: *const i8,
-    bias: *const i32,
-    hidden: &[v128; H / 16],
-    outputs: usize,
-) -> usize {
-    let mut x = [i32x4_splat(0); H / 4];
-    for g in 0..H / 4 {
-        x[g] = v128_load32_splat((hidden.as_ptr() as *const u32).add(g));
-    }
+#[inline(always)]
+unsafe fn largest(w: *const i8, bias: *const i32, x: &[v128; H / 4], outputs: usize) -> usize {
     let (mut best, mut at, mut k) = (i32x4_splat(i32::MIN), i32x4_splat(0), i32x4(0, 1, 2, 3));
     for j in 0..outputs / 4 {
         let w = w.add(j * 4 * H);
         let mut sum = load(bias.add(4 * j));
-        for g in 0..H / 4 {
+        for g in (0..H / 4).step_by(4) {
             sum = dot(sum, load(w.add(16 * g)), x[g]);
+            sum = dot(sum, load(w.add(16 * g + 16)), x[g + 1]);
+            sum = dot(sum, load(w.add(16 * g + 32)), x[g + 2]);
+            sum = dot(sum, load(w.add(16 * g + 48)), x[g + 3]);
         }
         let wins = i32x4_gt(sum, best);
         best = i32x4_max(best, sum);
         at = v128_bitselect(k, at, wins);
         k = i32x4_add(k, i32x4_splat(4));
     }
-    let (best, at): ([i32; 4], [i32; 4]) = (core::mem::transmute(best), core::mem::transmute(at));
-    let mut i = 0;
-    for k in 1..4 {
-        if best[k] > best[i] || best[k] == best[i] && at[k] < at[i] {
-            i = k;
-        }
-    }
-    at[i] as usize
+    // Broadcast the largest value, then break ties by the smallest index.
+    let max = i32x4_max(best, i32x4_shuffle::<2, 3, 0, 1>(best, best));
+    let max = i32x4_max(max, i32x4_shuffle::<1, 0, 3, 2>(max, max));
+    let labels = v128_or(at, i32x4_ne(best, max));
+    let lo = u32x4_min(labels, i32x4_shuffle::<2, 3, 0, 1>(labels, labels));
+    u32x4_extract_lane::<0>(u32x4_min(lo, i32x4_shuffle::<1, 0, 3, 2>(lo, lo))) as usize
 }
 
 /// The combination of the largest outputs of each group.
-#[inline(always)]
-unsafe fn choose(w: *const i8, bias: *const i32, hidden: &[v128; H / 16], groups: Groups) -> usize {
+#[inline(never)]
+unsafe fn choose(w: *const i8, bias: *const i32, hidden: &[v128; H / 4], groups: Groups) -> usize {
     let (mut n, mut from, mut i) = (0, 0, 0);
     while i < N && groups[i] > 0 {
         n = n * groups[i] + largest(w.add(from * H), bias.add(from), hidden, groups[i] + 3 & !3);
@@ -294,7 +307,7 @@ unsafe fn choose(w: *const i8, bias: *const i32, hidden: &[v128; H / 16], groups
 #[inline(never)]
 #[optimize(size)]
 unsafe fn new_event(e: &mut Engine, kind: usize, at: usize) -> u8 {
-    let (g, c, mut h) = (at >> 8, at & 255, [i32x4_splat(0); H / 16]);
+    let (g, c, mut h) = (at >> 8, at & 255, [i32x4_splat(0); H / 4]);
     hidden(
         &[
             e.event_code[c].as_ptr(),
@@ -312,11 +325,8 @@ unsafe fn new_event(e: &mut Engine, kind: usize, at: usize) -> u8 {
 #[inline(never)]
 #[optimize(size)]
 unsafe fn new_step(e: &mut Engine, fore: bool, at: usize) -> usize {
-    let (m, mut h) = (&e.machine[fore as usize], [i32x4_splat(0); H / 16]);
-    hidden(
-        &[m.state[at >> 8].as_ptr(), m.input[at & 255].as_ptr()],
-        &mut h,
-    );
+    let (m, mut h) = (&e.machine[fore as usize], [i32x4_splat(0); H / 4]);
+    hidden(&[m.state[at >> 8].as_ptr(), m.input[at & 255].as_ptr()], &mut h);
     let (w, b) = (m.out.as_ptr(), m.bias.as_ptr());
     let next = choose(w, b, &h, if fore { GS } else { GT });
     if fore {
@@ -325,11 +335,7 @@ unsafe fn new_step(e: &mut Engine, fore: bool, at: usize) -> usize {
     }
     let r = next << 8 | choose(w.add(TOUT * H), b.add(TOUT), &h, GY);
     e.back[at] = r as u16;
-    e.step_rows[at] = sum(&[
-        &e.t_rows[at >> 8],
-        &e.y_rows[r & 255],
-        &e.x_rows[NEAR][at & 255],
-    ]);
+    e.step_rows[at] = sum(&[&e.t_rows[at >> 8], &e.y_rows[r & 255], &e.x_rows[NEAR][at & 255]]);
     r
 }
 #[inline(never)]
@@ -403,16 +409,16 @@ unsafe fn score(
     w: &[v128; 16],
     s: &mut usize,
     i: usize,
+    states: *mut u8,
 ) -> v128 {
+    *states.add(i & (LIMIT - 1)) = *s as u8;
     let row = |row: *const Row| [load(row), load((row as *const i8).add(16))];
     // Added in pairs: a chain would make the processor wait.
     let add = |a: [v128; 2], b: [v128; 2]| [i8x16_add_sat(a[0], b[0]), i8x16_add_sat(a[1], b[1])];
     let events = e.x_rows.as_ptr();
     let near = |k: usize| {
         if k < 2 * NEAR + 1 {
-            row((*events.add(k))
-                .as_ptr()
-                .add(*a.event.add(i + k - NEAR) as usize))
+            row((*events.add(k)).as_ptr().add(*a.event.add(i + k - NEAR) as usize))
         } else {
             [i32x4_splat(0); 2]
         }
@@ -430,10 +436,7 @@ unsafe fn score(
         *s = new_step(e, true, at);
     }
     let own = add(
-        row(e
-            .step_rows
-            .as_ptr()
-            .add(ty & 0xff00 | *a.event.add(i) as usize)),
+        row(e.step_rows.as_ptr().add(ty & 0xff00 | *a.event.add(i) as usize)),
         row(codes.add(*a.code.add(i) as usize)),
     );
     let mut around = add(near(NEAR - 1), near(NEAR + 1));
@@ -493,14 +496,16 @@ unsafe fn classify(r: [v128; 8]) -> u64 {
         lo(g, h),
         hi(g, h),
     ];
-    let (mut best, mut kind) = (i16x8_splat(0), i16x8_splat(0));
-    macro_rules! compete { ($($k:literal)*) => { $(
-        let wins = i16x8_gt(rows[$k], best);
-        best = i16x8_max(best, rows[$k]);
-        kind = v128_bitselect(i16x8_splat($k + 1), kind, wins);
-    )* } }
-    compete!(0 1 2 3 4 5 6 7);
-    let _ = best;
+    // A tie always goes left, matching the scalar first-maximum rule.
+    let play = |l: (v128, v128), r: (v128, v128)| {
+        (i16x8_max(l.0, r.0), v128_bitselect(r.1, l.1, i16x8_gt(r.0, l.0)))
+    };
+    let group = |k: usize| (rows[k], i16x8_splat(k as i16 + 1));
+    let (best, kind) = play(
+        play(play(group(0), group(1)), play(group(2), group(3))),
+        play(play(group(4), group(5)), play(group(6), group(7))),
+    );
+    let kind = v128_and(kind, i16x8_gt(best, i16x8_splat(0)));
     u64x2_extract_lane::<0>(u8x16_narrow_i16x8(kind, kind))
 }
 
@@ -518,16 +523,80 @@ struct Arrays {
 /// Tokens of the whole text: start, code and gap.
 #[inline(never)]
 unsafe fn tokens(e: &mut Engine, text: *const u8, len: usize, a: &Arrays) -> usize {
+    let h = &mut *(&raw mut HISTORY as *mut History);
+    let mut n = 0;
+    let mut at = 0;
+    let mut gap = 8;
+    let mut stop = len;
+    // Prefix and suffix can split words. Only reuse complete token runs.
+    let mut resume = h.n;
+    if len <= TEXT_LIMIT && h.len != 0 {
+        let mut same = 0;
+        while same + 16 <= len.min(h.len)
+            && !v128_any_true(v128_xor(load(text.add(same)), load(h.source.as_ptr().add(same))))
+        {
+            same += 16;
+        }
+        let mut tail = 0;
+        while tail + 16 + same <= len.min(h.len)
+            && !v128_any_true(v128_xor(
+                load(text.add(len - tail - 16)),
+                load(h.source.as_ptr().add(h.len - tail - 16)),
+            ))
+        {
+            tail += 16;
+        }
+        if tail >= 128 {
+            // Two entire token starts inside the suffix settle any word
+            // continuation and the line's preceding whitespace.
+            let mut lo = 0;
+            while lo < resume {
+                let m = (lo + resume) >> 1;
+                if (*h.starts.as_ptr().add(m) as usize) < h.len - tail {
+                    lo = m + 1;
+                } else {
+                    resume = m;
+                }
+            }
+            resume = (resume + 2).min(h.n);
+            if resume < h.n {
+                stop = *h.starts.as_ptr().add(resume) as usize + len - h.len;
+            }
+        }
+        if same != 0 {
+            // Restart on a token whose first byte is unchanged. Its predecessor's
+            // two-byte lookahead and the whitespace before this token remain valid.
+            let mut hi = h.n;
+            while n < hi {
+                let mid = (n + hi) >> 1;
+                if (*h.starts.as_ptr().add(mid) as usize) < same {
+                    n = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            if n > 1 {
+                n -= 1;
+                at = *h.starts.as_ptr().add(n) as usize;
+                gap = *h.gaps.as_ptr().add(n);
+                core::ptr::copy_nonoverlapping(h.codes.as_ptr(), a.code, n);
+                core::ptr::copy_nonoverlapping(h.gaps.as_ptr(), a.event, n);
+                core::ptr::copy_nonoverlapping(h.starts.as_ptr(), a.start, n);
+            } else {
+                n = 0;
+            }
+        }
+    }
+    let first = n;
     let mut s = Scan {
-        at: 0,
+        at,
         in_word: 0,
         after_blank: 0,
         after_line: false,
     };
-    let mut n = 0;
-    while s.at < len {
+    while s.at < stop {
         let (words, lines);
-        (n, words, lines) = scan(e, text, len, &mut s, a, n);
+        (n, words, lines) = scan(e, text, stop, &mut s, a, n);
         let (at, end, seen) = (e.word_at.as_ptr(), e.word_end.as_ptr(), e.seen.as_mut_ptr());
         for i in 0..words {
             let t = *at.add(i) as usize;
@@ -537,8 +606,7 @@ unsafe fn tokens(e: &mut Engine, text: *const u8, len: usize, a: &Arrays) -> usi
             let slot = seen.add((hash >> 40) as usize % SLOTS);
             let mut x = *slot;
             if (x ^ hash) >> 8 != 0 {
-                x = hash >> 8 << 8
-                    | describe(e, core::slice::from_raw_parts(text.add(from), size)) as u64;
+                x = hash >> 8 << 8 | describe(e, core::slice::from_raw_parts(text.add(from), size)) as u64;
                 *slot = x;
             }
             *a.code.add(t) = x as u8;
@@ -548,7 +616,26 @@ unsafe fn tokens(e: &mut Engine, text: *const u8, len: usize, a: &Arrays) -> usi
             *a.event.add(t) = line_gap(text, *a.start.add(t) as usize);
         }
     }
-    *a.event = 8;
+    if stop < len {
+        while n > 0 && (*a.start.add(n - 1) as usize) >= stop {
+            n -= 1;
+        }
+        let count = h.n - resume;
+        let delta = (len as u32).wrapping_sub(h.len as u32);
+        for k in 0..count {
+            *a.start.add(n + k) = (*h.starts.as_ptr().add(resume + k)).wrapping_add(delta);
+        }
+        core::ptr::copy_nonoverlapping(h.codes.as_ptr().add(resume), a.code.add(n), count);
+        core::ptr::copy_nonoverlapping(h.gaps.as_ptr().add(resume), a.event.add(n), count);
+        n += count;
+    }
+    *a.event.add(first) = gap;
+    h.len = 0;
+    if n > 0 && n <= LIMIT && len <= TEXT_LIMIT {
+        core::ptr::copy_nonoverlapping(text.add(at), h.source.as_mut_ptr().add(at), len - at);
+        core::ptr::copy_nonoverlapping(a.start.add(first), h.starts.as_mut_ptr().add(first), n - first);
+        h.len = len;
+    }
     n
 }
 
@@ -562,12 +649,10 @@ unsafe fn scan(
     a: &Arrays,
     mut n: usize,
 ) -> (usize, usize, usize) {
-    let (word_at, word_end, line_at, class_of, pair) = (
+    let (word_at, word_end, line_at) = (
         e.word_at.as_mut_ptr(),
         e.word_end.as_mut_ptr(),
         e.line_at.as_mut_ptr(),
-        e.class.as_ptr(),
-        e.pair.as_ptr() as *const u8,
     );
     let (mut words, mut ends, mut lines) = (0usize, 0usize, 0usize);
     let Scan {
@@ -592,21 +677,31 @@ unsafe fn scan(
             stops &= stops - 1;
             known = false;
         }
+        // Only line starts need a rank among all starts in the block.
+        lines += each(first, |k, bit| {
+            *line_at.add(lines + k) = n as u32 + (starts & ((1u64 << bit) - 1)).count_ones();
+        });
         n += each(starts, |k, bit| {
             let (t, start) = (n + k, at + bit as usize);
             *a.start.add(t) = start as u32;
-            *a.code.add(t) = *pair.add(
-                (*class_of.add(*text.add(start) as usize) as usize) << 6
-                    | *class_of.add(*text.add(start + 1) as usize) as usize,
-            );
+            *a.code.add(t) = *e
+                .raw
+                .as_ptr()
+                .add((text.add(start) as *const u16).read_unaligned() as usize);
             *a.event.add(t) = (spaced >> bit) as u8 & 1;
             // Overwritten by the next token unless this one belongs in the list.
             *word_at.add(words) = t as u32;
             words += (word >> bit) as usize & 1;
-            *line_at.add(lines) = t as u32;
-            lines += (first >> bit) as usize & 1;
         });
-        ends += each(stops, |k, bit| *word_end.add(ends + k) = at as u32 + bit);
+        // A word end must be preceded by a word byte, so eight consecutive
+        // bytes contain at most four ends. The next store replaces the padding.
+        for j in 0..8 {
+            let group = (stops >> (8 * j)) as u8 as usize;
+            let offsets = load(e.ends.as_ptr().add(group));
+            let absolute = u32x4_add(offsets, u32x4_splat((at + j * 8) as u32));
+            v128_store(word_end.add(ends) as *mut v128, absolute);
+            ends += e.rank[group] as usize;
+        }
         at += BLOCK;
     }
     if ends < words {
@@ -625,8 +720,120 @@ unsafe fn scan(
     (n, words, lines)
 }
 
-/// The machine from the last token to the first. Each step needs the state from the one before, so nothing else is on that path.
-/// The other machine runs in `network`, whose other work hides its waits.
+// A single bounded snapshot for incremental edits. Never retain JS results.
+const TEXT_LIMIT: usize = 1 << 20;
+const LIMIT: usize = 1 << 19;
+static mut HISTORY: core::mem::MaybeUninit<History> = core::mem::MaybeUninit::zeroed();
+struct History {
+    len: usize,
+    starts: [u32; LIMIT],
+    source: [u8; TEXT_LIMIT],
+    kind: usize,
+    n: usize,
+    codes: [u8; LIMIT],
+    gaps: [u8; LIMIT],
+    x: [u8; LIMIT + 32],
+    right: [u16; LIMIT + 8],
+    states: [u8; LIMIT + 8],
+    outputs: [u64; LIMIT / 8],
+}
+
+struct Dirty {
+    start: usize,
+    end: usize,
+}
+
+// Compare tokenizer outputs only. Token offsets are always rebuilt, even if
+// two different identifiers produce the same code. Scratch becomes the
+// previous inference tape for bounded documents.
+#[inline(never)]
+unsafe fn update(e: &mut Engine, a: &mut Arrays, kind: usize, n: usize) -> Dirty {
+    let h = &mut *(&raw mut HISTORY as *mut History);
+    let (mut p, mut end) = (0, n);
+    if n <= LIMIT {
+        if h.kind == kind {
+            let equal = |i, j| {
+                let codes = v128_xor(load(a.code.add(i)), load(h.codes.as_ptr().add(j)));
+                let gaps = v128_xor(load(a.event.add(i)), load(h.gaps.as_ptr().add(j)));
+                !v128_any_true(v128_or(codes, gaps))
+            };
+            let mut last = h.n;
+            while p + 16 <= n.min(last) && equal(p, p) {
+                p += 16;
+            }
+            while end >= p + 16 && last >= p + 16 && equal(end - 16, last - 16) {
+                end -= 16;
+                last -= 16;
+            }
+            if last != end && end < n {
+                // Recompute one extra token so the reverse entry state is available.
+                macro_rules! shift {
+                    ($addr:expr) => {{
+                        let raw = $addr;
+                        core::ptr::copy(raw.add(last), raw.add(end), n - end);
+                    }};
+                }
+                shift!(h.codes.as_mut_ptr());
+                shift!(h.gaps.as_mut_ptr());
+                shift!(h.x.as_mut_ptr().add(8));
+                shift!(h.right.as_mut_ptr());
+                shift!(h.states.as_mut_ptr());
+                shift!(h.outputs.as_mut_ptr() as *mut u8);
+                end += 1;
+            }
+        }
+        h.kind = kind;
+        h.n = n;
+        let gaps = a.event;
+        a.event = h.x.as_mut_ptr().add(8);
+        a.right = h.right.as_mut_ptr();
+        core::ptr::copy_nonoverlapping(a.code.add(p), h.codes.as_mut_ptr().add(p), end - p);
+        core::ptr::copy_nonoverlapping(gaps.add(p), h.gaps.as_mut_ptr().add(p), end - p);
+        if p > 0 || end < n {
+            let mut t = if end == n {
+                0
+            } else {
+                *a.right.add(end - 1) as usize & 0xff00
+            };
+            for i in (0..end).rev() {
+                let mut x = *a.event.add(i);
+                if i < p {
+                    if *a.right.add(i) as usize & 0xff00 == t {
+                        break;
+                    }
+                    p = i;
+                } else {
+                    let at = (*gaps.add(i) as usize) << 8 | *a.code.add(i) as usize;
+                    x = *(e.event[kind].as_ptr() as *const u8).add(at);
+                    if x as usize == NEW {
+                        x = new_event(e, kind, at);
+                    }
+                    *a.event.add(i) = x;
+                }
+                let entry = t | x as usize;
+                let mut r = *e.back.as_ptr().add(entry) as usize;
+                if r & 255 == NEW {
+                    r = new_step(e, false, entry);
+                }
+                *a.right.add(i) = (t | (r & 255)) as u16;
+                t = r & 0xff00;
+            }
+            return Dirty {
+                start: p.saturating_sub(NEAR),
+                end: end + NEAR,
+            };
+        }
+        core::ptr::copy_nonoverlapping(gaps, a.event, n);
+    } else {
+        h.n = 0;
+    }
+    backward(e, a, kind, n);
+    Dirty { start: 0, end: n }
+}
+
+/// Run three independent portions of the reverse machine on one CPU thread.
+/// Only the last portion knows its true initial state. Repair the others in
+/// order until their stored states agree. All later transitions then agree too.
 #[inline(never)]
 unsafe fn backward(e: &mut Engine, a: &Arrays, kind: usize, n: usize) {
     let (event, back) = (e.event[kind].as_ptr() as *const u8, e.back.as_ptr());
@@ -636,8 +843,9 @@ unsafe fn backward(e: &mut Engine, a: &Arrays, kind: usize, n: usize) {
         right,
         ..
     } = *a;
-    let mut t = 0usize;
-    for i in (0..n).rev() {
+
+    let stride = n / 3;
+    let step = |e: &mut Engine, i: usize, t: usize| -> usize {
         let at = (*x.add(i) as usize) << 8 | *code.add(i) as usize;
         let mut v = *event.add(at);
         if v as usize == NEW {
@@ -649,13 +857,40 @@ unsafe fn backward(e: &mut Engine, a: &Arrays, kind: usize, n: usize) {
             r = new_step(e, false, t | v as usize);
         }
         *right.add(i) = (r & 255 | t) as u16;
-        t = r & 0xff00;
+        r & 0xff00
+    };
+    let mut state = [0; 3];
+    for i in (stride * 3..n).rev() {
+        state[2] = step(e, i, state[2]);
+    }
+    for i in (0..stride).rev() {
+        state[0] = step(e, i, state[0]);
+        state[1] = step(e, i + stride, state[1]);
+        state[2] = step(e, i + stride * 2, state[2]);
+    }
+    for j in (1..3).rev() {
+        let mut i = j * stride;
+        let end = i - stride;
+        let mut t = state[j];
+        while i > end && (*right.add(i - 1) as usize & 0xff00) != t {
+            i -= 1;
+            let at = t | *x.add(i) as usize;
+            let mut r = *back.add(at) as usize;
+            if r & 255 == NEW {
+                r = new_step(e, false, at);
+            }
+            *right.add(i) = (t | (r & 255)) as u16;
+            t = r & 0xff00;
+        }
+        if i == end {
+            state[j - 1] = t;
+        }
     }
 }
 
 /// Classes of all tokens, as spans: `end << 4 | class`; a span ends where a token of another class starts.
 #[inline(never)]
-unsafe fn network(e: &mut Engine, a: &Arrays, kind: usize, n: usize, len: usize) -> usize {
+unsafe fn network(e: &mut Engine, a: &Arrays, kind: usize, n: usize, len: usize, dirty: Dirty) -> usize {
     let codes = &raw mut e.kind_rows[kind] as *mut Row;
     if !e.kind_met[kind] {
         e.kind_met[kind] = true;
@@ -668,18 +903,41 @@ unsafe fn network(e: &mut Engine, a: &Arrays, kind: usize, n: usize, len: usize)
     for k in 0..16 {
         w[k] = load(e.o.as_ptr().add(16 * k));
     }
+    a.right.add(n).write_bytes(0, 8);
+    a.event.add(n).write_bytes(0, 8 + NEAR);
     for k in 0..NEAR {
         (*a.event.sub(k + 1), *a.event.add(n + k)) = (X as u8, X as u8);
     }
-    let (mut out, mut last) = (a.start, 15u32);
-    let (mut i, mut s) = (0, 0usize);
-    while i < n {
+    let history = &raw mut HISTORY as *mut History;
+    let states = &raw mut (*history).states as *mut u8;
+    let labels = if n <= LIMIT {
+        &raw mut (*history).outputs as *mut u8
+    } else {
+        a.code
+    };
+    let mut i = dirty.start & !7;
+    // Rounding down preserves the entry state of the affected block.
+    let mut s = if i == 0 { 0 } else { *states.add(i) as usize };
+    // At the first matching forward state the suffix is deterministic.
+    while i < n && (i < dirty.end || s != *states.add(i) as usize) {
         let mut r = [i16x8_splat(0); 8];
         for k in 0..8 {
-            r[k] = score(e, a, codes, &w, &mut s, i + k);
+            r[k] = score(e, a, codes, &w, &mut s, i + k, states);
         }
-        let mut classes = classify(r);
-        for k in i..n.min(i + 8) {
+        (labels.add(i) as *mut u64).write_unaligned(classify(r));
+        i += 8;
+    }
+    let (mut out, mut last) = (a.start, 15u32);
+    let mut i = 0;
+    while i < n {
+        let mut classes = (labels.add(i) as *const u64).read_unaligned();
+        // Pad the final group with copies of the last label, adding no span.
+        if i + 8 > n {
+            let last_bit = (n - i - 1) * 8;
+            let lastc = ((classes >> last_bit) & 255) * 0x0101010101010101;
+            classes = (classes & ((1u64 << last_bit) - 1)) | (lastc << last_bit);
+        }
+        for k in i..i + 8 {
             let c = classes as u32 & 255;
             classes >>= 8;
             let start = *a.start.add(k);
@@ -703,7 +961,7 @@ pub unsafe extern "C" fn run(engine: *mut u8, text: *mut u8, len: usize, out: *m
     }
     let room = len + 80 & !15;
     let bytes = out.add(room) as *mut u8;
-    let a = Arrays {
+    let mut a = Arrays {
         start: out,
         right: bytes as *mut u16,
         code: bytes.add(2 * room),
@@ -731,8 +989,9 @@ pub unsafe extern "C" fn run(engine: *mut u8, text: *mut u8, len: usize, out: *m
             chosen
         }
     };
-    backward(e, &a, kind, n);
-    network(e, &a, kind, n, len)
+
+    let dirty = update(e, &mut a, kind, n);
+    network(e, &a, kind, n, len, dirty)
 }
 
 /// Rewrites span ends from byte offsets to UTF-16 offsets.
@@ -767,7 +1026,6 @@ pub unsafe extern "C" fn heap() -> usize {
     }
     (&raw const __heap_base as usize + 15) & !15
 }
-
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     core::arch::wasm32::unreachable()

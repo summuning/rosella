@@ -75,3 +75,27 @@ test("every styled token has a rule in the optional theme", () => {
   const css = readFileSync(new URL(import.meta.resolve("rosella/style.css")), "utf8");
   for (const type of TYPES.slice(1)) assert.ok(css.includes(".rosella-" + type));
 });
+
+test("incremental edits match a fresh engine, including shifted UTF-16 offsets", async () => {
+  await init();
+  const original = 'const bird = "Rosella";\n'.repeat(32);
+  const middle = original.length / 2;
+  const insert = text => original.slice(0, middle) + text + original.slice(middle);
+  const versions = [
+    original,
+    insert('let colour = "🦜 & <red>";\n'),
+    insert("/*"),
+    "// " + original,
+    original.slice(0, -5),
+    original,
+  ];
+  for (const [i, source] of versions.entries()) {
+    const fresh = await import(`../dist/index.js?edit=${i}`);
+    const expected = await fresh.parse(source);
+    const spans = parseSync(source);
+    assert.deepEqual(spans, expected);
+    assert.equal(highlightSync(source), fresh.highlightSync(source));
+    spans[0].end = -1;
+    assert.deepEqual(parseSync(source), expected);
+  }
+});

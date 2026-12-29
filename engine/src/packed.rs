@@ -1,9 +1,8 @@
 //! Decode the packed weights and populate the inference tables.
+//! The eight rANS distributions below match the signed weights in model/rosella.weights.
 use super::*;
 
 const D: usize = number(env!("LEX_D"));
-/// Rows of the largest matrix.
-const ROWS: usize = CODES;
 /// Choices, summed over groups.
 const CX: usize = count(GX)[1];
 const CY: usize = count(GY)[1];
@@ -14,20 +13,18 @@ const CC: usize = count(GC)[1];
 const NEARS: usize = 2 * NEAR + 1;
 /// Classes of characters: 0 for blanks and the like, 1 to 31 punctuation, 33 digits, 34 small letters, _ and what is not ASCII, 35 capitals.
 const CLASSES: usize = 36;
-/// The largest weight, the tables, and the first of them.
-const TOP: usize = 63;
-const SIZES: usize = 48;
-const FIRST: i32 = 122 << 2;
-const START: f64 = 12.0;
+const BITS: usize = 11;
+const SCALE: usize = 1 << BITS;
+const LIMIT: usize = 32;
+const BOOK_BITS: usize = 3;
+const BOOKS: usize = 1 << BOOK_BITS;
 /// Unknown words by first character and kinds of characters, then symbols by the class of the next character.
 const CHARACTERS: usize = 2048 + 33 * CLASSES;
 /// Working memory. The caller hands it over filled with zeros.
 #[repr(C, align(16))]
 pub struct Work {
-    /// Of 32,768, how many belong to numbers of size k or more: 65 for each table.
-    share: [u32; SIZES * (TOP + 2)],
-    /// Sums of the sizes so far, by row.
-    size: [f64; ROWS],
+    // Each entry packs a signed seven-bit number, an interval start and a frequency.
+    entries: [u32; BOOKS * SCALE],
     state: u32,
     words: *const u16,
     steps: [i32; 29],
@@ -55,19 +52,47 @@ impl Work {
     }
     #[optimize(size)]
     unsafe fn start(&mut self, words: *const u16) {
-        for b in 0..SIZES {
-            let m = f32::from_bits((FIRST as u32 + b as u32) << 21 | 1 << 20) as f64;
-            let q = (f64x2_extract_lane::<0>(f64x2_sqrt(f64x2_splat(1.0 + m * m))) - 1.0) / m;
-            let (mut tail, share) = (2.0 / (1.0 + q), self.share.as_mut_ptr().add((TOP + 2) * b));
-            *share = 32768;
-            for k in 1..=TOP {
-                tail *= q;
-                *share.add(k) = 2 * ((tail * 16320.0).to_int_unchecked::<u32>() + 64 - k as u32);
+        for b in 0..BOOKS {
+            // Geometric frequency ratios chosen for the exported model.
+            let q = [223u8, 133, 128, 186, 168, 199, 219, 238][b] as f64 / 256.0;
+            let mut tail = [12u8, 67, 154, 113, 201, 201, 240, 243][b] as f64 / 256.0;
+            let mut left = SCALE / 2;
+            for k in 0..=LIMIT {
+                if k != 0 {
+                    tail *= q;
+                }
+                let floor = (tail * ((SCALE / 2) as f64) + 0.5).to_int_unchecked::<usize>();
+                let next = if k == LIMIT {
+                    0
+                } else {
+                    floor.min(left - 1).max(LIMIT - k)
+                };
+                let count = (left - next) << (k == 0) as usize;
+                for sign in 0..1 + usize::from(k != 0) {
+                    let value = if sign == 0 { k } else { 128 - k };
+                    let from = 2 * next + sign * count;
+                    let packed = (((count << BITS | from) << 7) | value) as u32;
+                    let dest = self.entries.as_mut_ptr().add(b * SCALE + from);
+                    for j in 0..count {
+                        *dest.add(j) = packed;
+                    }
+                }
+                left = next;
             }
         }
         self.words = words;
         self.state = self.word() << 16;
         self.state |= self.word();
+    }
+    /// A uniform symbol only consumes low bits of the rANS state.
+    #[inline(always)]
+    unsafe fn pull(&mut self, bits: u32) -> usize {
+        let s = self.state & ((1 << bits) - 1);
+        self.state >>= bits;
+        if self.state < 65536 {
+            self.state = self.state << 16 | self.word();
+        }
+        s as usize
     }
     /// The next matrix, in steps of size number `step`.
     #[inline(never)]
@@ -78,49 +103,43 @@ impl Work {
         }
         by *= f64::from_bits(((1023 + (n >> 8)) as u64) << 52);
         let m = self.room(rows, columns);
-        let (to, size, by) = (self.at(m).0, self.size.as_mut_ptr(), by as f32);
-        for r in 0..rows {
-            *size.add(r) = START;
-        }
-        let (mut a, mut g, mut state) = (2.0, START, self.state);
-        let w = (4.0 / rows as f64).min(1.0);
-        for c in 0..columns {
-            let (mut sum, mut all) = (0.0, 0.0);
-            for r in 0..rows {
-                let own = *size.add(r);
-                let expected = (own * (a + sum) / (g + all)) as f32;
-                let b = ((expected.to_bits() >> 21) as i32 - FIRST)
-                    .max(0)
-                    .min(SIZES as i32 - 1);
-                let share = self.share.as_ptr().add((TOP + 2) * b as usize);
-                let s = state & 32767;
-                let mut k = 0;
-                while s < *share.add(k + 1) {
-                    k += 1;
-                }
-                let (mut from, mut n, mut x) = (*share.add(k + 1), *share.add(k), k as f32);
-                n -= from;
-                if k > 0 {
-                    n /= 2;
-                    if s >= from + n {
-                        from += n;
-                        x = -x;
-                    }
-                }
-                state = n * (state >> 15) + s - from;
+        let (to, by) = (self.at(m).0, by as f32);
+        // Tables can be shared across the whole matrix, a row or a column.
+        let mode = self.pull(2);
+        let (groups, count, stride, advance) = match mode {
+            0 => (1, rows * columns, 1, 0),
+            1 => (rows, columns, 1, columns),
+            _ => (columns, rows, columns, 1),
+        };
+        for i in 0..groups {
+            let b = self.pull(BOOK_BITS as u32);
+            let table = self.entries.as_ptr().add(b * SCALE);
+            let mut state = self.state;
+            let mut out = to.add(i * advance);
+            for _ in 0..count {
+                let s = state & (SCALE - 1) as u32;
+                let entry = *table.add(s as usize);
+                let from = entry >> 7 & (SCALE - 1) as u32;
+                let freq = entry >> (BITS + 7);
+                state = freq * (state >> BITS) + s - from;
                 if state < 65536 {
                     state = state << 16 | self.word();
                 }
-                *to.add(r * columns + c) = x * by;
-                let k = k as f64;
-                sum += k;
-                all += own;
-                *size.add(r) = own + k;
+                let mut x = (entry << 25) as i32 >> 25;
+                // Values of magnitude 32..63 have five additional bits.
+                if x.abs() == LIMIT as i32 {
+                    let z = (state & 31) as i32;
+                    x += if x < 0 { -z } else { z };
+                    state >>= 5;
+                    if state < 65536 {
+                        state = state << 16 | self.word();
+                    }
+                }
+                *out = x as f32 * by;
+                out = out.add(stride);
             }
-            a = (a + sum) * w;
-            g = (g + all + sum) * w;
+            self.state = state;
         }
-        self.state = state;
     }
 }
 
@@ -153,18 +172,17 @@ impl Work {
         for i in 0..b.1 * D {
             *turned.add(i % D * b.1 + i / D) = *b.0.add(i);
         }
+        // The startup compiler does not unroll this inner product. Keep the
+        // original order so all 16 floating-point additions round identically.
+        const _: () = assert!(D == 16);
         for i in 0..a.1 {
             for j in (0..b.1).step_by(4) {
                 let mut sum = f32x4_splat(0.0);
-                for k in 0..D {
-                    sum = f32x4_add(
-                        sum,
-                        f32x4_mul(
-                            v128_load32_splat(a.0.add(i * D + k) as *const u32),
-                            load(turned.add(k * b.1 + j)),
-                        ),
-                    );
-                }
+                macro_rules! terms { ($($k:literal)*) => { $(
+                let x = v128_load32_splat(a.0.add(i * D + $k) as *const u32);
+                sum = f32x4_add(sum, f32x4_mul(x, load(turned.add($k * b.1 + j))));
+            )* } }
+                terms!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15);
                 put(to.add(i * b.1 + j), sum);
             }
         }
@@ -210,12 +228,7 @@ impl Work {
         let (out, mut row) = (self.at(made).0, m.0);
         for &g in groups.iter().filter(|&&g| g > 0) {
             for i in (0..n * g).rev() {
-                Self::add(
-                    out.add(i / g * m.2),
-                    row.add(i % g * m.2),
-                    out.add(i * m.2),
-                    m.2,
-                );
+                Self::add(out.add(i / g * m.2), row.add(i % g * m.2), out.add(i * m.2), m.2);
             }
             n *= g;
             row = row.add(g * m.2);
@@ -227,24 +240,32 @@ impl Work {
     #[inline(never)]
     #[optimize(size)]
     unsafe fn units(&mut self, first: usize, last: usize, room: f32, parts: f32) {
-        for i in (0..self.at(first).2).step_by(4) {
-            let mut unit = f32x4_splat(0.0);
+        // Every matrix here has H or R columns. Sweep sixteen columns per pass.
+        const _: () = assert!(H % 16 == 0 && R % 16 == 0);
+        for i in (0..self.at(first).2).step_by(16) {
+            let mut unit = [f32x4_splat(0.0); 4];
             for k in first..last + 1 {
-                let (m, mut top) = (self.at(k), f32x4_splat(f32::NEG_INFINITY));
+                let m = self.at(k);
+                let mut top = [f32x4_splat(f32::NEG_INFINITY); 4];
                 for r in 0..m.1 {
-                    top = f32x4_pmax(top, load(m.0.add(r * m.2 + i)));
+                    let row = m.0.add(r * m.2 + i);
+                    top[0] = f32x4_pmax(top[0], load(row));
+                    top[1] = f32x4_pmax(top[1], load(row.add(4)));
+                    top[2] = f32x4_pmax(top[2], load(row.add(8)));
+                    top[3] = f32x4_pmax(top[3], load(row.add(12)));
                 }
-                unit = f32x4_add(unit, top);
+                for j in 0..4 {
+                    unit[j] = f32x4_add(unit[j], top[j]);
+                }
             }
-            let unit = f32x4_mul(
-                f32x4_pmax(unit, f32x4_splat(1e-9)),
-                f32x4_splat(room / 127.0),
-            );
-            put(self.unit.as_mut_ptr().add(i), unit);
-            put(
-                self.scale.as_mut_ptr().add(i),
-                f32x4_div(f32x4_splat(parts), unit),
-            );
+            for j in 0..4 {
+                let v = f32x4_mul(f32x4_pmax(unit[j], f32x4_splat(1e-9)), f32x4_splat(room / 127.0));
+                put(self.unit.as_mut_ptr().add(i + j * 4), v);
+                put(
+                    self.scale.as_mut_ptr().add(i + j * 4),
+                    f32x4_div(f32x4_splat(parts), v),
+                );
+            }
         }
     }
     #[inline(always)]
@@ -321,7 +342,7 @@ fn nearest(x: f32) -> i32 {
     i32x4_extract_lane::<0>(i32x4_trunc_sat_f32x4(f32x4_floor(f32x4_splat(x + 0.5))))
 }
 
-/// The matrices in the order of the file: quantization step, rows, columns.
+/// The matrices in the order of the file: step, rows, columns.
 #[rustfmt::skip]
 static PARTS: &[(u8, u16, u8)] = {
     const fn p(step: u8, rows: usize, columns: usize) -> (u8, u16, u8) { (step, rows as u16, columns as u8) }
@@ -329,7 +350,7 @@ static PARTS: &[(u8, u16, u8)] = {
         p(0, CODES, D), p(1, GAPS, D), p(2, CC, D), p(20, LOOK, D), p(21, LOOK, D), p(4, H, D), p(13, R, D), p(14, R, D),
         p(22, GAPS, LOOK), p(3, CC, LOOK),
         p(5, CX, H), p(9, CT, H), p(6, CX, H), p(10, CT, H), p(7, CY, H), p(11, CS, H), p(8, CF, H), p(12, CS, H),
-        p(17, CT, R), p(18, CS, R), p(15, CY, R), p(16, CX * NEARS, R), p(19, 9, R),
+        p(17, 32, R), p(18, 35, R), p(15, 35, R), p(16, 43 * NEARS, R), p(19, 9, R),
         p(23, 1, H), p(24, 1, H), p(25, 1, H), p(26, 1, CX), p(27, 1, CY), p(28, 1, R),
     ]
 };
@@ -393,12 +414,12 @@ pub unsafe extern "C" fn install(bytes: *const u8, w: &mut Work) {
         at += 13;
     }
     for i in 0..V {
-        let (far, code) = pair(bytes, &mut at, 6);
+        let (far, code) = pair(bytes, &mut at, 7);
         hash += far as u32;
         e.vocab[i] = hash;
         e.word_code[i] = code as u8;
     }
-    for first in [0, 2048] {
+    for first in [768, 2048] {
         let (n, mut i) = (bits(bytes, at) & 2047, first);
         at += 11;
         for _ in 0..n {
@@ -498,12 +519,12 @@ pub unsafe extern "C" fn install(bytes: *const u8, w: &mut Work) {
     let first = w.times(M_CODE, M_QW);
     let f = w.times(filee, M_QF);
     w.shift(f, M_RB);
-    w.combine(M_RS, &GS);
-    w.combine(M_RT, &GT);
-    let mut last = w.combine(M_QY, &GY);
+    w.combine(M_RS, &[25, 10, 0, 0]);
+    w.combine(M_RT, &[16, 16, 0, 0]);
+    let mut last = w.combine(M_QY, &[25, 10, 0, 0]);
     for _ in 0..NEARS {
-        last = w.combine(M_QX, &GX);
-        w.m[M_QX].0 = w.m[M_QX].0.add(CX * R);
+        last = w.combine(M_QX, &[36, 7, 0, 0]);
+        w.m[M_QX].0 = w.m[M_QX].0.add(43 * R);
     }
     w.units(first, last, ROOM, 1.0);
     let unit = w.unit.as_ptr();
@@ -512,8 +533,7 @@ pub unsafe extern "C" fn install(bytes: *const u8, w: &mut Work) {
         let m = w.at(k);
         for i in 0..m.1 {
             for h in 0..R / 16 {
-                let pair =
-                    |k| i16x8_narrow_i32x4(w.four(m, i, 16 * h + k), w.four(m, i, 16 * h + k + 4));
+                let pair = |k| i16x8_narrow_i32x4(w.four(m, i, 16 * h + k), w.four(m, i, 16 * h + k + 4));
                 put(to, i8x16_narrow_i16x8(pair(0), pair(8)));
                 to = to.add(16);
             }
@@ -530,8 +550,7 @@ pub unsafe extern "C" fn install(bytes: *const u8, w: &mut Work) {
     }
     for i in 0..8 * R {
         let (c, i) = (i / R, i % R);
-        *e.o.as_mut_ptr()
-            .add(i / 4 * 32 + c / 4 * 16 + c % 4 * 4 + i % 4) =
+        *e.o.as_mut_ptr().add(i / 4 * 32 + c / 4 * 16 + c % 4 * 4 + i % 4) =
             nearest(less(1 + c, i) / top * 127.0) as i8;
     }
     init();

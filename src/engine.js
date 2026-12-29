@@ -1,8 +1,3 @@
-export const TYPES = Object.freeze([
-  "plain", "comment", "string", "number", "keyword",
-  "type", "function", "constant", "operator",
-]);
-
 const encoder = new TextEncoder();
 const page = 65536;
 const maxBytes = (1 << 28) - 1; // Four bits of each 32-bit record store its type.

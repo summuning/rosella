@@ -6,7 +6,7 @@ Import named exports from `rosella`. All four highlighting functions take a sour
 | --- | --- |
 | `highlight(code: string): Promise<string>` | Escaped HTML for the inside of a `<code>` element. |
 | `parse(code: string): Promise<Span[]>` | Consecutive spans covering the source. |
-| `init(): Promise<void>` | Loads the model once. Repeated calls return the same promise. |
+| `init(options?: { incremental?: boolean }): Promise<void>` | Loads the model once. Repeated calls return the same promise. |
 | `highlightSync(code: string): string` | Same HTML as `highlight` after initialization. |
 | `parseSync(code: string): Span[]` | Same spans as `parse` after initialization. |
 
@@ -19,6 +19,12 @@ const spans = parseSync("const n = 42;");
 ```
 
 Empty input returns `""` for HTML and `[]` for spans. Each parse returns a new array.
+
+## Initialization
+
+By default, Rosella saves a snapshot to speed up edits. If you highlight each file once, call `await init({ incremental: false })` before parsing or highlighting. This saves 7 MiB at startup. Each call scans the entire input and returns the same spans or HTML.
+
+The first call sets the mode for the lifetime of the module. Later calls to `init` return the same promise and ignore new options, even while initialization is in progress. Calling `parse` or `highlight` first selects the default, `incremental: true`.
 
 ## Types
 

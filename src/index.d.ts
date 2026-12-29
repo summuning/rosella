@@ -12,8 +12,11 @@ export interface Span {
   end: number;
 }
 
-/** Initialize once before synchronous calls. Async calls initialize automatically. */
-export function init(): Promise<void>;
+/** The first call sets the options. Async calls initialize automatically with defaults. */
+export function init(options?: {
+  /** Save a snapshot for faster edits. Defaults to true. */
+  incremental?: boolean;
+}): Promise<void>;
 /** Return consecutive spans covering the source. */
 export function parse(code: string): Promise<Span[]>;
 /** Like parse(), after awaiting init(). */

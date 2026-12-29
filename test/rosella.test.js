@@ -115,3 +115,38 @@ test("incremental edits match a fresh engine, including shifted UTF-16 offsets",
     assert.deepEqual(parseSync(source), expected);
   }
 });
+
+for (const fallback of [false, true]) {
+  test(`optional snapshot with ${fallback ? "standard" : "preferred"} SIMD`, async t => {
+    const compile = t.mock.method(WebAssembly, "compile");
+    const grow = t.mock.method(WebAssembly.Memory.prototype, "grow");
+    async function load(incremental) {
+      if (fallback) compile.mock.mockImplementationOnce(async () => {
+        throw new WebAssembly.CompileError("Relaxed SIMD unavailable");
+      });
+      const api = await import(`../dist/index.js?fallback=${fallback}&incremental=${incremental}`);
+      const ready = incremental ? api.init() : api.init({ incremental: false });
+      assert.equal(api.init({ incremental: !incremental }), ready);
+      await ready;
+      assert.equal(api.init({ incremental: !incremental }), ready);
+      return { api, memory: grow.mock.calls.at(-1).this };
+    }
+
+    const on = await load(true);
+    const off = await load(false);
+    const mib = 1 << 20;
+    assert.ok(off.memory.buffer.byteLength < 7 * mib);
+    assert.ok(on.memory.buffer.byteLength - off.memory.buffer.byteLength >= 7 * mib);
+
+    const large = "let a = 123;\n".padEnd(256).repeat(4097);
+    for (const source of [code.repeat(32), large, "+-".repeat(530000)]) {
+      const middle = source.length >> 1;
+      const edited = source.slice(0, middle) + ' "🦜" ' + source.slice(middle);
+      for (const method of ["parseSync", "highlightSync"]) {
+        for (const input of [source, source, edited]) {
+          assert.deepEqual(off.api[method](input), on.api[method](input));
+        }
+      }
+    }
+  });
+}

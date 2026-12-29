@@ -11,7 +11,7 @@ export const TYPES = Object.freeze(labels.slice());
 let records;
 let ready;
 
-async function load() {
+async function load(incremental) {
   let module;
   try {
     module = await WebAssembly.compile(wasm);
@@ -23,11 +23,11 @@ async function load() {
   const weights = Uint8Array.fromBase64
     ? Uint8Array.fromBase64(packed)
     : Uint8Array.from(atob(packed), c => c.charCodeAt(0));
-  records = create(module, weights);
+  records = create(module, weights, incremental);
 }
 
-export function init() {
-  return ready ??= load();
+export function init(options) {
+  return ready ??= load(options?.incremental !== false);
 }
 
 function run(code) {

@@ -411,7 +411,7 @@ unsafe fn score(
     i: usize,
     states: *mut u8,
 ) -> v128 {
-    *states.add(i & (LIMIT - 1)) = *s as u8;
+    *states.add(i) = *s as u8;
     let row = |row: *const Row| [load(row), load((row as *const i8).add(16))];
     // Added in pairs: a chain would make the processor wait.
     let add = |a: [v128; 2], b: [v128; 2]| [i8x16_add_sat(a[0], b[0]), i8x16_add_sat(a[1], b[1])];
@@ -518,19 +518,21 @@ struct Arrays {
     event: *mut u8,
     /// t << 8 | y.
     right: *mut u16,
+    states: *mut u8,
+    labels: *mut u8,
 }
 
 /// Tokens of the whole text: start, code and gap.
 #[inline(never)]
 unsafe fn tokens(e: &mut Engine, text: *const u8, len: usize, a: &Arrays) -> usize {
-    let h = &mut *(&raw mut HISTORY as *mut History);
     let mut n = 0;
     let mut at = 0;
     let mut gap = 8;
     let mut stop = len;
     // Prefix and suffix can split words. Only reuse complete token runs.
-    let mut resume = h.n;
-    if len <= TEXT_LIMIT && h.len != 0 {
+    let mut resume = 0;
+    if let Some(h) = HISTORY.as_ref().filter(|h| len <= TEXT_LIMIT && h.len != 0) {
+        resume = h.n;
         let mut same = 0;
         while same + 16 <= len.min(h.len)
             && !v128_any_true(v128_xor(load(text.add(same)), load(h.source.as_ptr().add(same))))
@@ -616,7 +618,7 @@ unsafe fn tokens(e: &mut Engine, text: *const u8, len: usize, a: &Arrays) -> usi
             *a.event.add(t) = line_gap(text, *a.start.add(t) as usize);
         }
     }
-    if stop < len {
+    if let Some(h) = HISTORY.as_ref().filter(|_| stop < len) {
         while n > 0 && (*a.start.add(n - 1) as usize) >= stop {
             n -= 1;
         }
@@ -630,6 +632,7 @@ unsafe fn tokens(e: &mut Engine, text: *const u8, len: usize, a: &Arrays) -> usi
         n += count;
     }
     *a.event.add(first) = gap;
+    let Some(h) = HISTORY.as_mut() else { return n };
     h.len = 0;
     if n > 0 && n <= LIMIT && len <= TEXT_LIMIT {
         core::ptr::copy_nonoverlapping(text.add(at), h.source.as_mut_ptr().add(at), len - at);
@@ -723,7 +726,7 @@ unsafe fn scan(
 // A single bounded snapshot for incremental edits. Never retain JS results.
 const TEXT_LIMIT: usize = 1 << 20;
 const LIMIT: usize = 1 << 19;
-static mut HISTORY: core::mem::MaybeUninit<History> = core::mem::MaybeUninit::zeroed();
+static mut HISTORY: *mut History = core::ptr::null_mut();
 struct History {
     len: usize,
     starts: [u32; LIMIT],
@@ -748,9 +751,8 @@ struct Dirty {
 // previous inference tape for bounded documents.
 #[inline(never)]
 unsafe fn update(e: &mut Engine, a: &mut Arrays, kind: usize, n: usize) -> Dirty {
-    let h = &mut *(&raw mut HISTORY as *mut History);
     let (mut p, mut end) = (0, n);
-    if n <= LIMIT {
+    if let Some(h) = HISTORY.as_mut().filter(|_| n <= LIMIT) {
         if h.kind == kind {
             let equal = |i, j| {
                 let codes = v128_xor(load(a.code.add(i)), load(h.codes.as_ptr().add(j)));
@@ -787,6 +789,8 @@ unsafe fn update(e: &mut Engine, a: &mut Arrays, kind: usize, n: usize) -> Dirty
         let gaps = a.event;
         a.event = h.x.as_mut_ptr().add(8);
         a.right = h.right.as_mut_ptr();
+        a.states = h.states.as_mut_ptr();
+        a.labels = h.outputs.as_mut_ptr().cast();
         core::ptr::copy_nonoverlapping(a.code.add(p), h.codes.as_mut_ptr().add(p), end - p);
         core::ptr::copy_nonoverlapping(gaps.add(p), h.gaps.as_mut_ptr().add(p), end - p);
         if p > 0 || end < n {
@@ -824,7 +828,7 @@ unsafe fn update(e: &mut Engine, a: &mut Arrays, kind: usize, n: usize) -> Dirty
             };
         }
         core::ptr::copy_nonoverlapping(gaps, a.event, n);
-    } else {
+    } else if let Some(h) = HISTORY.as_mut() {
         h.n = 0;
     }
     backward(e, a, kind, n);
@@ -908,13 +912,7 @@ unsafe fn network(e: &mut Engine, a: &Arrays, kind: usize, n: usize, len: usize,
     for k in 0..NEAR {
         (*a.event.sub(k + 1), *a.event.add(n + k)) = (X as u8, X as u8);
     }
-    let history = &raw mut HISTORY as *mut History;
-    let states = &raw mut (*history).states as *mut u8;
-    let labels = if n <= LIMIT {
-        &raw mut (*history).outputs as *mut u8
-    } else {
-        a.code
-    };
+    let (states, labels) = (a.states, a.labels);
     let mut i = dirty.start & !7;
     // Rounding down preserves the entry state of the affected block.
     let mut s = if i == 0 { 0 } else { *states.add(i) as usize };
@@ -961,10 +959,14 @@ pub unsafe extern "C" fn run(engine: *mut u8, text: *mut u8, len: usize, out: *m
     }
     let room = len + 80 & !15;
     let bytes = out.add(room) as *mut u8;
+    let code = bytes.add(2 * room);
     let mut a = Arrays {
         start: out,
         right: bytes as *mut u16,
-        code: bytes.add(2 * room),
+        code,
+        // Start in the padding so each state write trails the two-byte right reads.
+        states: bytes.sub(8),
+        labels: code,
         event: bytes.add(3 * room + 8),
     };
     let n = tokens(e, text, len, &a);
@@ -1018,13 +1020,20 @@ pub unsafe extern "C" fn utf16(text: *const u8, out: *mut u32, n: usize) {
     }
 }
 
-/// First free byte after the engine's own data.
+/// Reserve the optional snapshot in fresh, zero-filled memory before JS grows
+/// the instance to fit the returned offset and the scratch space that follows.
 #[no_mangle]
-pub unsafe extern "C" fn heap() -> usize {
+pub unsafe extern "C" fn heap(incremental: bool) -> usize {
     extern "C" {
         static __heap_base: u8;
     }
-    (&raw const __heap_base as usize + 15) & !15
+    let base = (&raw const __heap_base as usize + 15) & !15;
+    if incremental {
+        HISTORY = base as *mut History;
+        (base + core::mem::size_of::<History>() + 15) & !15
+    } else {
+        base
+    }
 }
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {

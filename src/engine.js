@@ -2,10 +2,10 @@ const encoder = new TextEncoder();
 const page = 65536;
 const maxBytes = (1 << 28) - 1; // Four bits of each 32-bit record store its type.
 
-export function create(module, weights) {
+export function create(module, weights, incremental = true) {
   const wasm = new WebAssembly.Instance(module).exports;
   const engine = wasm.engine();
-  const heap = wasm.heap();
+  const heap = wasm.heap(incremental);
   function reserve(end) {
     const extra = end - wasm.memory.buffer.byteLength;
     if (extra > 0) wasm.memory.grow(Math.ceil(extra / page));
@@ -13,7 +13,7 @@ export function create(module, weights) {
 
   // install() unpacks the weights once. Reuse the scratch space for input.
   const work = (heap + weights.length + 15) & ~15;
-  reserve(work + 40 * page);
+  reserve(work + (incremental ? 40 : 32) * page);
   new Uint8Array(wasm.memory.buffer, heap, weights.length).set(weights);
   wasm.install(heap, work);
 

@@ -12,9 +12,11 @@ Rosella runs a small neural network on the CPU. WebAssembly SIMD lets it process
 
 ## What happens after an edit
 
-Pass the full source again. Rosella compares it with the previous input and reuses unchanged work. It updates predictions until the new and saved states agree.
+Pass the full source again. By default, Rosella compares it with the previous input and reuses unchanged work. It updates predictions until the new and saved states agree.
 
-Rosella keeps one snapshot in WebAssembly memory. Switching files usually requires a full scan. Rosella has no setting to disable the snapshot or clear it manually.
+During initialization, Rosella reserves space for one snapshot in WebAssembly memory before the input buffer. It can reuse source text up to 1 MiB and predictions for up to 524,288 tokens. Switching files usually requires a full scan.
+
+With [`init({ incremental: false })`](api.md#initialization), the input buffer starts directly after the engine. Rosella skips the snapshot allocation, tokenizes the full source and runs both passes on every call. The forward pass reuses temporary token storage for its results.
 
 ## Limits
 

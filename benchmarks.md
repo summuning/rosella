@@ -99,14 +99,16 @@ Prism, Highlight.js, Starry Night and Shiki include the four benchmark languages
 
 ## Memory
 
-Rosella keeps one snapshot for edits, up to 1 MiB of UTF-8 text and 524,288 tokens. Larger files still work. Previous source text can remain in memory until you discard the module.
+By default, Rosella keeps one snapshot for edits, up to 1 MiB of UTF-8 text and 524,288 tokens. Larger files still work. Previous source text can remain in memory until you discard the module.
 
-| Version | After init | After 100 KiB JS | After 1 MiB JS |
+| Version or setting | After init | After 100 KiB JS | After 1 MiB JS |
 | --- | ---: | ---: | ---: |
+| Current default | 13.56 MiB | 13.56 MiB | 20.00 MiB |
+| `incremental: false` | 6.56 MiB | 6.56 MiB | 13.50 MiB |
 | Rosella 0.2.0 | 13.56 MiB | 13.56 MiB | 20.00 MiB |
 | Rosella 0.1.0 | 6.56 MiB | 6.56 MiB | 13.06 MiB |
 
-We measured WebAssembly memory in order on Node.js 26.13.1. These figures exclude the JavaScript heap.
+We measured WebAssembly memory in order on Node.js 26.13.1. Both SIMD builds gave the same results for each mode. These figures exclude the JavaScript heap. Disabling incremental scans saves 6.5 MiB for the snapshot and reduces the initial scratch space by 0.5 MiB. The scratch space grows as needed for larger files.
 
 ## Test details
 

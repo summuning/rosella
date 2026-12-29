@@ -40,9 +40,9 @@ pub struct Work {
     space: [f32; SPACE],
 }
 const SPACE: usize = 260000;
-/// Bytes of memory that src/engine.js provides after the packed weights.
-const WORK: usize = 40 << 16;
-const _: () = assert!(core::mem::size_of::<Work>() <= WORK);
+/// Minimum bytes that src/engine.js provides after the packed weights.
+const MIN_WORK_BYTES: usize = 32 << 16;
+const _: () = assert!(core::mem::size_of::<Work>() <= MIN_WORK_BYTES);
 
 impl Work {
     #[inline(always)]

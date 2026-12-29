@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { highlight, highlightSync, init, parse, parseSync, TYPES } from "rosella";
@@ -59,16 +60,28 @@ test("non-string input fails before inference", async () => {
   await assert.rejects(highlight(42), TypeError);
 });
 
-test("the SIMD fallback produces the same spans", async t => {
-  const normal = await Promise.all(cases.map(parse));
+test("the fallback validates with Relaxed SIMD disabled", () => {
+  execFileSync(process.execPath, [
+    "node_modules/binaryen/bin/wasm-opt", "model/simd128.wasm",
+    "--all-features", "--disable-relaxed-simd", "--quiet",
+  ], { cwd: new URL("../", import.meta.url) });
+});
+
+test("both SIMD engines produce identical spans across inputs and edits", async t => {
+  await init();
   const compile = WebAssembly.compile;
   const mock = t.mock.method(WebAssembly, "compile", compile);
   mock.mock.mockImplementationOnce(async () => {
     throw new WebAssembly.CompileError("Relaxed SIMD unavailable");
   });
   const fallback = await import("../dist/index.js?fallback");
-  assert.deepEqual(await Promise.all(cases.map(fallback.parse)), normal);
+  for (const input of [...cases, ...edits()]) {
+    assert.deepEqual(await fallback.parse(input), parseSync(input));
+    assert.equal(await fallback.highlight(input), highlightSync(input));
+  }
   assert.equal(mock.mock.callCount(), 2);
+  const compiled = mock.mock.calls[1].arguments[0];
+  assert.deepEqual(Buffer.from(compiled), readFileSync(new URL("../model/simd128.wasm", import.meta.url)));
 });
 
 test("every styled token has a rule in the optional theme", () => {
@@ -76,12 +89,11 @@ test("every styled token has a rule in the optional theme", () => {
   for (const type of TYPES.slice(1)) assert.ok(css.includes(".rosella-" + type));
 });
 
-test("incremental edits match a fresh engine, including shifted UTF-16 offsets", async () => {
-  await init();
+function edits() {
   const original = 'const bird = "Rosella";\n'.repeat(32);
   const middle = original.length / 2;
   const insert = text => original.slice(0, middle) + text + original.slice(middle);
-  const versions = [
+  return [
     original,
     insert('let colour = "🦜 & <red>";\n'),
     insert("/*"),
@@ -89,7 +101,11 @@ test("incremental edits match a fresh engine, including shifted UTF-16 offsets",
     original.slice(0, -5),
     original,
   ];
-  for (const [i, source] of versions.entries()) {
+}
+
+test("incremental edits match a fresh engine, including shifted UTF-16 offsets", async () => {
+  await init();
+  for (const [i, source] of edits().entries()) {
     const fresh = await import(`../dist/index.js?edit=${i}`);
     const expected = await fresh.parse(source);
     const spans = parseSync(source);

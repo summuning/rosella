@@ -1,6 +1,6 @@
 {
   "name": "rosella",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A tiny neural syntax highlighter that runs locally in WebAssembly.",
   "license": "MIT",
   "repository": "github:summuning/rosella",

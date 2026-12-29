@@ -14,7 +14,7 @@ Rosella runs a small neural network on the CPU. WebAssembly SIMD lets it process
 
 Pass the full source again. Rosella compares it with the previous input and reuses unchanged work. It updates predictions until the new and saved states agree.
 
-Rosella keeps one snapshot in WebAssembly memory. Switching files usually requires a full scan. Version 0.2.0 has no setting to disable the snapshot or clear it manually.
+Rosella keeps one snapshot in WebAssembly memory. Switching files usually requires a full scan. Rosella has no setting to disable the snapshot or clear it manually.
 
 ## Limits
 

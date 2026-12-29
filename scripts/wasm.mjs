@@ -23,7 +23,8 @@ for (const [name, features] of [
   });
   execFileSync(process.execPath, [
     "node_modules/binaryen/bin/wasm-opt", "-O3", "--enable-simd",
-    "--enable-relaxed-simd", "--enable-bulk-memory", "--enable-nontrapping-float-to-int",
+    name === "relaxed" ? "--enable-relaxed-simd" : "--disable-relaxed-simd",
+    "--enable-bulk-memory", "--enable-nontrapping-float-to-int",
     "--enable-sign-ext", "--enable-mutable-globals",
     `engine/target/${target}/release/rosella.wasm`, "-o", `model/${name}.wasm`,
   ], { stdio: "inherit" });

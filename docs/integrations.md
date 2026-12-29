@@ -4,13 +4,13 @@ Install Rosella with `npm i rosella`. Load `rosella/style.css` once in your app 
 
 ## Browser without a bundler
 
-Extract the [browser build](https://github.com/summuning/rosella/releases/download/v0.2.0/rosella-0.2.0-browser.zip) beside your HTML file. Serve the folder over HTTP. Keep `simd128.js` next to `index.js`.
+Extract the [browser build](https://github.com/summuning/rosella/releases/download/v0.2.1/rosella-0.2.1-browser.zip) beside your HTML file. Serve the folder over HTTP. Keep `simd128.js` next to `index.js`.
 
 ```html
-<link rel="stylesheet" href="./rosella-0.2.0/style.css">
+<link rel="stylesheet" href="./rosella-0.2.1/style.css">
 <pre><code>const n = 42;</code></pre>
 <script type="module">
-	import { highlight } from "./rosella-0.2.0/index.js";
+	import { highlight } from "./rosella-0.2.1/index.js";
 
 	const block = document.querySelector("pre code");
 	block.innerHTML = await highlight(block.textContent);

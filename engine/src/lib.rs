@@ -232,15 +232,15 @@ unsafe fn dot(acc: v128, w: v128, x: v128) -> v128 {
     {
         i32x4_relaxed_dot_i8x16_i7x16_add(w, x, acc)
     }
+    // LLVM can fold extmul and pairwise sums into a relaxed dot even on the
+    // SIMD128 target. Widen both inputs before taking the standard dot product.
     #[cfg(not(target_feature = "relaxed-simd"))]
     {
-        let lo = i16x8_extmul_low_i8x16(w, x);
-        let hi = i16x8_extmul_high_i8x16(w, x);
-        let pairs = i16x8_add(
-            i16x8_shuffle::<0, 2, 4, 6, 8, 10, 12, 14>(lo, hi),
-            i16x8_shuffle::<1, 3, 5, 7, 9, 11, 13, 15>(lo, hi),
-        );
-        i32x4_add(acc, i32x4_extadd_pairwise_i16x8(pairs))
+        let lo = i32x4_dot_i16x8(i16x8_extend_low_i8x16(w), i16x8_extend_low_i8x16(x));
+        let hi = i32x4_dot_i16x8(i16x8_extend_high_i8x16(w), i16x8_extend_high_i8x16(x));
+        let even = i32x4_shuffle::<0, 2, 4, 6>(lo, hi);
+        let odd = i32x4_shuffle::<1, 3, 5, 7>(lo, hi);
+        i32x4_add(acc, i32x4_add(even, odd))
     }
 }
 

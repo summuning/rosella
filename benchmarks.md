@@ -1,4 +1,6 @@
-# Rosella 0.2.0 benchmarks
+# Rosella 0.2.1 benchmarks
+
+The tables show the 0.2.0 results. Version 0.2.1 changes only the SIMD fallback. See the [fallback measurements](https://github.com/summuning/rosella/releases/download/v0.2.1/rosella-0.2.1-benchmarks.json). The primary module is byte-for-byte identical.
 
 Rosella highlighted 100 KiB of JavaScript in 0.101 ms on repeat calls. Rosella matched Shiki on 94.64% of token starts across 2,637 files from new repositories.
 
@@ -89,7 +91,9 @@ Times are medians in milliseconds over 11 runs on localhost with caching off. Co
 | Sugar High | HTML | 9.15 | 3.415 | 9.075 | 8.330 |
 | Highlight.js | HTML | 12.43 | 5.690 | 15.03 | 14.24 |
 
-Sizes use Brotli quality 11. Both Rosella APIs share one module. CSS is optional. Browsers without Relaxed SIMD download another 9.41 kB for standard SIMD.
+Sizes use Brotli quality 11. Both Rosella APIs share one module. CSS is optional.
+
+Browsers with standard SIMD only download an extra 9.44 kB in 0.2.1. The 9.41 kB fallback in 0.2.0 incorrectly required Relaxed SIMD.
 
 Prism, Highlight.js, Starry Night and Shiki include the four benchmark languages. Starry Night includes Oniguruma.
 
